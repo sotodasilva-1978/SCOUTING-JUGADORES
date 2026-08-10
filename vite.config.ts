@@ -20,5 +20,16 @@ export default defineConfig(() => {
         ignored: ['**/assets/**'],
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-supabase': ['@supabase/supabase-js'],
+            'vendor-motion': ['motion'],
+          },
+        },
+      },
+    },
   };
 });

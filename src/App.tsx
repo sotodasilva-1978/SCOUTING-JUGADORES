@@ -1,24 +1,25 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, lazy, Suspense } from 'react';
 import type { CSSProperties } from 'react';
 import { Sidebar } from './components/Sidebar';
-import { Dashboard } from './components/Dashboard';
-import { PlayerList } from './components/PlayerList';
-import { ClubList } from './components/ClubList';
-import { ClubDetail } from './components/ClubDetail';
-import { PlayerDetail } from './components/PlayerDetail';
-import { QuickAddModal } from './components/QuickAddModal';
-import { MatchList } from './components/MatchList';
-import { MatchDetail } from './components/MatchDetail';
-import { NewMatchModal } from './components/NewMatchModal';
-import { LinkPlayerModal } from './components/LinkPlayerModal';
-import { ReportList } from './components/ReportList';
-import { ReportForm } from './components/ReportForm';
-import { SettingsPanel } from './components/SettingsPanel';
-import { PlatformAdmin } from './components/PlatformAdmin';
-import { Comparativas } from './components/Comparativas';
 import { LoginPage } from './components/LoginPage';
-import { MyBestTeam } from './components/MyBestTeam';
 import { Plus, Loader2 } from 'lucide-react';
+
+const Dashboard = lazy(() => import('./components/Dashboard').then(m => ({ default: m.Dashboard })));
+const PlayerList = lazy(() => import('./components/PlayerList').then(m => ({ default: m.PlayerList })));
+const ClubList = lazy(() => import('./components/ClubList').then(m => ({ default: m.ClubList })));
+const ClubDetail = lazy(() => import('./components/ClubDetail').then(m => ({ default: m.ClubDetail })));
+const PlayerDetail = lazy(() => import('./components/PlayerDetail').then(m => ({ default: m.PlayerDetail })));
+const QuickAddModal = lazy(() => import('./components/QuickAddModal').then(m => ({ default: m.QuickAddModal })));
+const MatchList = lazy(() => import('./components/MatchList').then(m => ({ default: m.MatchList })));
+const MatchDetail = lazy(() => import('./components/MatchDetail').then(m => ({ default: m.MatchDetail })));
+const NewMatchModal = lazy(() => import('./components/NewMatchModal').then(m => ({ default: m.NewMatchModal })));
+const LinkPlayerModal = lazy(() => import('./components/LinkPlayerModal').then(m => ({ default: m.LinkPlayerModal })));
+const ReportList = lazy(() => import('./components/ReportList').then(m => ({ default: m.ReportList })));
+const ReportForm = lazy(() => import('./components/ReportForm').then(m => ({ default: m.ReportForm })));
+const SettingsPanel = lazy(() => import('./components/SettingsPanel').then(m => ({ default: m.SettingsPanel })));
+const PlatformAdmin = lazy(() => import('./components/PlatformAdmin').then(m => ({ default: m.PlatformAdmin })));
+const Comparativas = lazy(() => import('./components/Comparativas').then(m => ({ default: m.Comparativas })));
+const MyBestTeam = lazy(() => import('./components/MyBestTeam').then(m => ({ default: m.MyBestTeam })));
 import { Player, Match, Report, Video, HistoryLog, Profile, UserRole, Client } from './types';
 import { supabase, signOut, getOrCreateProfile } from './lib/supabase';
 import { findOrCreateClub } from './lib/clubs';
@@ -109,17 +110,33 @@ export default function App() {
     : (userProfile?.club_id ?? null);
 
   useEffect(() => {
+    // getSession() puede quedarse colgado indefinidamente en móvil/PWA si un
+    // lock del Navigator LockManager de una sesión anterior nunca se liberó
+    // (bug conocido de supabase-js). Sin este timeout, la pantalla de carga
+    // inicial se queda girando para siempre y la app nunca arranca.
+    let settled = false;
+    const authTimeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      console.warn('Timeout esperando la sesión de Supabase; continuando sin sesión restaurada.');
+      setAuthLoading(false);
+      setLoading(false);
+    }, 6000);
+
     supabase.auth.getSession()
       .then(async ({ data: { session } }) => {
         if (session) {
           const profile = await getOrCreateProfile(session.user.id, session.user.email!);
-          setUserProfile(profile);
+          if (!settled) setUserProfile(profile);
         }
       })
       .catch((error) => {
         console.error('No se pudo restaurar la sesión:', error);
       })
       .finally(() => {
+        clearTimeout(authTimeout);
+        if (settled) return;
+        settled = true;
         setAuthLoading(false);
         setLoading(false);
       });
@@ -137,7 +154,10 @@ export default function App() {
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      clearTimeout(authTimeout);
+      subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -259,15 +279,42 @@ export default function App() {
       // Check if Supabase is configured
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
       const isConfigured = supabaseUrl && supabaseUrl !== 'https://placeholder.supabase.co';
-      
+
       if (!isConfigured) {
         alert('ADVERTENCIA: Supabase no está configurado. Ve a Ajustes (icono engranaje) y añade VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY para activar la base de datos.');
         setLoading(false);
         return;
       }
 
-      // Check if players table exists and is accessible
-      const { error: healthError } = await supabase.from('players').select('id').limit(1);
+      // Player/match queries no dependen de nada más, así que se lanzan ya
+      // junto con el resto de peticiones independientes (en paralelo en vez
+      // de en cadena) para minimizar los saltos de red al arrancar.
+      let playersQuery = supabase.from('players').select('*').order('created_at', { ascending: false });
+      if (forClubId) playersQuery = playersQuery.eq('owner_club_id', forClubId);
+
+      let matchesQuery = supabase.from('matches').select('*');
+      if (forClubId) matchesQuery = matchesQuery.eq('owner_club_id', forClubId);
+
+      const [
+        { error: healthError },
+        { data: newClub },
+        { data: teams },
+        { data: playersData, error: playersError },
+        { data: matchesData },
+      ] = await Promise.all([
+        // Check if players table exists and is accessible
+        supabase.from('players').select('id').limit(1),
+        // Ensure a club exists (upsert prevents duplicates even with StrictMode double-invoke)
+        supabase.from('clubs')
+          .upsert([{ name: 'U.D. SANTA MARIÑA', current_season: '2026/2027' }], { onConflict: 'name' })
+          .select('id')
+          .single(),
+        // Ensure a team exists
+        supabase.from('teams').select('id').limit(1),
+        playersQuery,
+        matchesQuery,
+      ]);
+
       if (healthError) {
         console.error('Table access error:', healthError);
         setDbConnected(false);
@@ -276,13 +323,14 @@ export default function App() {
         setDbConnected(true);
       }
 
-      // 1. Ensure a club exists (upsert prevents duplicates even with StrictMode double-invoke)
-      let clubId = null;
-      const { data: newClub } = await supabase.from('clubs')
-        .upsert([{ name: 'U.D. SANTA MARIÑA', current_season: '2026/2027' }], { onConflict: 'name' })
-        .select('id')
-        .single();
-      if (newClub) clubId = newClub.id;
+      const clubId = newClub?.id ?? null;
+
+      // No bloquea el arranque: solo garantiza que exista un equipo por defecto.
+      if (!teams || teams.length === 0) {
+        supabase.from('teams').insert([
+          { name: 'Primer Equipo', club_name: 'U.D. SANTA MARIÑA', category_id: 'cat-all', season: '2026/2027' }
+        ]).select().single();
+      }
 
       let resolvedClubModelWeights = DEFAULT_CLUB_MODEL_WEIGHTS;
       if (clubId) {
@@ -294,19 +342,6 @@ export default function App() {
         resolvedClubModelWeights = mapRatingWeightsToClubModel(ratingWeightsRow);
         setClubModelWeights(resolvedClubModelWeights);
       }
-
-      // 2. Ensure a team exists
-      const { data: teams } = await supabase.from('teams').select('id').limit(1);
-      if (!teams || teams.length === 0) {
-        await supabase.from('teams').insert([
-          { name: 'Primer Equipo', club_name: 'U.D. SANTA MARIÑA', category_id: 'cat-all', season: '2026/2027' }
-        ]).select().single();
-      }
-
-      // 3. Fetch Players (para SUPERADMIN, siempre filtrado por el club que está viendo)
-      let playersQuery = supabase.from('players').select('*').order('created_at', { ascending: false });
-      if (forClubId) playersQuery = playersQuery.eq('owner_club_id', forClubId);
-      const { data: playersData, error: playersError } = await playersQuery;
 
       if (playersError) {
         console.error('Fetch players error:', playersError);
@@ -323,24 +358,20 @@ export default function App() {
         setPlayers([]);
       }
 
-      const playerIds = (playersData || []).map((p: Player) => p.id);
-
-      // 4. Fetch other data (misma lógica: acotado al club que se está viendo)
-      let matchesQuery = supabase.from('matches').select('*');
-      if (forClubId) matchesQuery = matchesQuery.eq('owner_club_id', forClubId);
-      const { data: matchesData } = await matchesQuery;
       setMatches(matchesData && matchesData.length > 0 ? (matchesData as Match[]) : []);
 
+      const playerIds = (playersData || []).map((p: Player) => p.id);
+      const idsForQuery = playerIds.length > 0 ? playerIds : ['00000000-0000-0000-0000-000000000000'];
+
       let reportsQuery = supabase.from('reports').select('*');
-      if (forClubId) reportsQuery = reportsQuery.in('player_id', playerIds.length > 0 ? playerIds : ['00000000-0000-0000-0000-000000000000']);
-      const { data: reportsData } = await reportsQuery;
-      setReports(reportsData && reportsData.length > 0 ? (reportsData as Report[]) : []);
+      if (forClubId) reportsQuery = reportsQuery.in('player_id', idsForQuery);
 
       let videosQuery = supabase.from('videos').select('*').order('created_at', { ascending: false });
-      if (forClubId) videosQuery = videosQuery.in('player_id', playerIds.length > 0 ? playerIds : ['00000000-0000-0000-0000-000000000000']);
-      const { data: videosData } = await videosQuery;
-      setVideos(videosData && videosData.length > 0 ? (videosData as Video[]) : []);
+      if (forClubId) videosQuery = videosQuery.in('player_id', idsForQuery);
 
+      const [{ data: reportsData }, { data: videosData }] = await Promise.all([reportsQuery, videosQuery]);
+      setReports(reportsData && reportsData.length > 0 ? (reportsData as Report[]) : []);
+      setVideos(videosData && videosData.length > 0 ? (videosData as Video[]) : []);
 
     } catch (err) {
       console.error('Bootstrap error:', err);
@@ -1442,11 +1473,17 @@ export default function App() {
 
         <div className="flex-1 overflow-y-auto p-4 md:p-8 lg:p-10 pb-28 lg:pb-10">
           <div className="max-w-7xl mx-auto">
-            {renderContent()}
+            <Suspense fallback={
+              <div className="flex items-center justify-center py-20">
+                <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
+              </div>
+            }>
+              {renderContent()}
+            </Suspense>
           </div>
         </div>
 
-        <button 
+        <button
           onClick={() => setIsQuickAddOpen(true)}
           className="lg:hidden fixed bottom-20 right-5 w-14 h-14 bg-emerald-600 text-slate-900 rounded-full shadow-2xl shadow-emerald-500/30 flex items-center justify-center z-40 active:scale-95 transition-transform"
         >
@@ -1454,33 +1491,41 @@ export default function App() {
         </button>
       </main>
 
-      <QuickAddModal 
-        isOpen={isQuickAddOpen} 
-        onClose={() => {
-          setIsQuickAddOpen(false);
-          setEditingPlayer(null);
-        }} 
-        onSave={handleSavePlayer}
-        initialData={editingPlayer}
-        matches={matches}
-        currentMatchId={selectedMatch?.id}
-        clubs={allClubNames}
-      />
+      <Suspense fallback={null}>
+        {isQuickAddOpen && (
+          <QuickAddModal
+            isOpen={isQuickAddOpen}
+            onClose={() => {
+              setIsQuickAddOpen(false);
+              setEditingPlayer(null);
+            }}
+            onSave={handleSavePlayer}
+            initialData={editingPlayer}
+            matches={matches}
+            currentMatchId={selectedMatch?.id}
+            clubs={allClubNames}
+          />
+        )}
 
-      <LinkPlayerModal
-        isOpen={isLinkPlayerOpen}
-        onClose={() => setIsLinkPlayerOpen(false)}
-        allPlayers={players}
-        alreadyLinkedIds={selectedMatch?.observed_players_ids || []}
-        onLink={handleLinkPlayerToMatch}
-      />
+        {isLinkPlayerOpen && (
+          <LinkPlayerModal
+            isOpen={isLinkPlayerOpen}
+            onClose={() => setIsLinkPlayerOpen(false)}
+            allPlayers={players}
+            alreadyLinkedIds={selectedMatch?.observed_players_ids || []}
+            onLink={handleLinkPlayerToMatch}
+          />
+        )}
 
-      <NewMatchModal
-        isOpen={isNewMatchOpen}
-        onClose={() => setIsNewMatchOpen(false)}
-        onSave={handleSaveMatch}
-        clubs={allClubNames}
-      />
+        {isNewMatchOpen && (
+          <NewMatchModal
+            isOpen={isNewMatchOpen}
+            onClose={() => setIsNewMatchOpen(false)}
+            onSave={handleSaveMatch}
+            clubs={allClubNames}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -1,6 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Profile } from '../types';
-import imageCompression from 'browser-image-compression';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -65,6 +64,7 @@ export const uploadPlayerPhoto = async (
   onProgress?.('compressing');
   let compressed: File;
   try {
+    const { default: imageCompression } = await import('browser-image-compression');
     compressed = await imageCompression(file, {
       maxSizeMB: 0.08,          // 80 KB
       maxWidthOrHeight: 400,    // 400 px — suficiente para avatar e informe
