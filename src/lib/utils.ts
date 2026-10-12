@@ -127,6 +127,7 @@ const CATEGORY_ORDER: Record<string, number> = {
   'BENJAMIN': 6,
   'PRE-BENJAMÍN': 7,
   'PRE-BENJAMIN': 7,
+  'MINIS': 8,
 };
 
 export function sortCategories(categories: string[]): string[] {
@@ -191,7 +192,7 @@ export function calculateCategory(birthYear?: number | null, birthDate?: string 
   if (age >= 10) return 'ALEVÍN';
   if (age >= 8) return 'BENJAMÍN';
   if (age >= 6) return 'PRE-BENJAMÍN';
-  return 'DEBUTANTE';
+  return 'MINIS';
 }
 
 // ─── Helpers de formato de juego ─────────────────────────────────────────────

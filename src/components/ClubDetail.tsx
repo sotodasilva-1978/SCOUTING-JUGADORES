@@ -21,10 +21,11 @@ const CATEGORY_COLORS: Record<string, string> = {
 interface Props {
   clubName: string;
   onBack: () => void;
+  onViewPlayers: (clubName: string, category?: string) => void;
   ownerClubId?: string | null;
 }
 
-export function ClubDetail({ clubName, onBack, ownerClubId }: Props) {
+export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [compressing, setCompressing] = useState(false);
@@ -102,14 +103,14 @@ export function ClubDetail({ clubName, onBack, ownerClubId }: Props) {
       // normalizado (nunca los de otros clientes que compartan el mismo club).
       let playersQuery = supabase
         .from('players')
-        .select('birth_year, club_name');
+        .select('birth_year, birth_date, club_name');
       if (ownerClubId) playersQuery = playersQuery.eq('owner_club_id', ownerClubId);
       const { data: playersData } = await playersQuery;
       const relevantPlayers = (playersData || []).filter(p => normalizeClubName(p.club_name || '') === targetKey);
 
       const catMap = new Map<string, number>();
       for (const p of relevantPlayers) {
-        const cat = calculateCategory(p.birth_year);
+        const cat = calculateCategory(p.birth_year, p.birth_date);
         catMap.set(cat, (catMap.get(cat) || 0) + 1);
       }
       setCategories(Array.from(catMap.entries()).map(([id, count]) => ({ id, count })));
@@ -483,16 +484,26 @@ export function ClubDetail({ clubName, onBack, ownerClubId }: Props) {
             <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">
               Categorías en Seguimiento
             </p>
-            <div className="flex items-center gap-1.5 text-slate-500">
+            <button
+              type="button"
+              onClick={() => onViewPlayers(originalName.current)}
+              title="Ver todos los jugadores del club"
+              aria-label={`Ver los ${totalPlayers} jugadores del club`}
+              className="flex items-center gap-1.5 text-slate-500 hover:text-emerald-400 transition-colors focus-visible:outline-2 focus-visible:outline-emerald-400 rounded p-2"
+            >
               <Users size={12} />
               <span className="text-xs font-bold">{totalPlayers}</span>
-            </div>
+            </button>
           </div>
           <div className="flex flex-wrap gap-3">
             {categories.map(cat => (
-              <div
+              <button
                 key={cat.id}
-                className={`flex items-center gap-2 px-3 py-2 rounded-xl border ${CATEGORY_COLORS[cat.id] || 'bg-slate-500/10 text-slate-400 border-slate-500/20'}`}
+                type="button"
+                onClick={() => onViewPlayers(originalName.current, cat.id)}
+                title={`Ver jugadores de ${cat.id}`}
+                aria-label={`Ver ${cat.count} jugadores de ${cat.id} del club`}
+                className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-emerald-400 ${CATEGORY_COLORS[cat.id] || 'bg-slate-500/10 text-slate-400 border-slate-500/20'}`}
               >
                 <span className="text-[10px] font-black">
                   {cat.id}
@@ -501,7 +512,7 @@ export function ClubDetail({ clubName, onBack, ownerClubId }: Props) {
                   <Users size={9} />
                   {cat.count}
                 </span>
-              </div>
+              </button>
             ))}
           </div>
           <p className="text-[10px] text-slate-600 mt-3">

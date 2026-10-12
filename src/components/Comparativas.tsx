@@ -1132,7 +1132,9 @@ export function Comparativas({ players, userRole, canPrint = false }: Comparativ
   if (!players.length) {
     return (
       <div className="flex items-center justify-center h-full">
-        <p className="text-slate-600 italic text-sm">No hay jugadores registrados.</p>
+        <p className="text-slate-600 italic text-sm">
+          {userRole === 'ENTREN' ? 'No hay jugadores disponibles en tus categorías asignadas para comparar.' : 'No hay jugadores registrados.'}
+        </p>
       </div>
     );
   }
@@ -1147,6 +1149,11 @@ export function Comparativas({ players, userRole, canPrint = false }: Comparativ
           <p className="text-[11px] text-slate-500 font-semibold mt-1">
             Selecciona dos jugadores y compara sus atributos en modo duelo.
           </p>
+          {userRole === 'ENTREN' && (
+            <p className="text-[11px] text-slate-400 mt-1">
+              Solo puedes comparar jugadores de las categorías que te ha asignado el administrador.
+            </p>
+          )}
         </div>
         {canPrint && playerA && playerB && (
           <button
@@ -1178,7 +1185,7 @@ export function Comparativas({ players, userRole, canPrint = false }: Comparativ
                     : 'bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700',
                 )}
               >
-                Todas
+                {userRole === 'ENTREN' ? 'Todas mis categorías' : 'Todas'}
               </button>
               {categories.map(cat => (
                 <button

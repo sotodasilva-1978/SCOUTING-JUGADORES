@@ -126,25 +126,37 @@ export const getOrCreateProfile = async (
   userId: string,
   email: string
 ): Promise<Profile | null> => {
-  const { data: existing } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('user_id', userId)
-    .single();
+  try {
+    const { data: existing, error: fetchError } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('user_id', userId)
+      .maybeSingle();
 
-  if (existing) return existing as Profile;
+    if (existing) return existing as Profile;
+    if (fetchError && fetchError.code !== 'PGRST116') {
+      console.warn('Advertencia consultando perfil:', fetchError.message);
+    }
 
-  const { data: created } = await supabase
-    .from('profiles')
-    .insert([{
-      user_id: userId,
-      full_name: email.split('@')[0],
-      email,
-      role: 'SCOUT',
-      active: true,
-    }])
-    .select()
-    .single();
+    const { data: created, error: insertError } = await supabase
+      .from('profiles')
+      .insert([{
+        user_id: userId,
+        full_name: email.split('@')[0],
+        email,
+        role: 'SCOUT',
+        active: true,
+      }])
+      .select()
+      .maybeSingle();
 
-  return created as Profile | null;
+    if (insertError) {
+      console.error('Error al crear perfil por defecto:', insertError.message);
+    }
+
+    return created as Profile | null;
+  } catch (err) {
+    console.error('Error inesperado en getOrCreateProfile:', err);
+    return null;
+  }
 };

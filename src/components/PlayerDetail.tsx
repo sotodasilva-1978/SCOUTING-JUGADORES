@@ -455,6 +455,7 @@ export function PlayerDetail({
   userRole,
   canPrint = false
 }: PlayerDetailProps) {
+  const [firstOpen, setFirstOpen] = useState<{ actor_name: string; first_opened_at: string } | null>(null);
   const [activeTab, setActiveTab] = useState(initialTab);
   const [editMode, setEditMode] = useState(false);
   const [formData, setFormData] = useState<Partial<Player>>({ ...player });
@@ -534,6 +535,23 @@ export function PlayerDetail({
     loadCareerData();
     return () => { cancelled = true; };
   }, [player.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFirstOpen(null);
+    if (userRole !== 'SUPERADMIN') return () => { cancelled = true; };
+    supabase
+      .from('player_first_opens')
+      .select('actor_name, first_opened_at')
+      .eq('player_id', player.id)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) console.warn('No se pudo consultar la primera apertura:', error.message);
+        else setFirstOpen(data);
+      });
+    return () => { cancelled = true; };
+  }, [player.id, userRole]);
 
   const headerClubName = formData.club_name || player.club_name;
   const headerNationality = formData.nationality || player.nationality;
@@ -1299,6 +1317,12 @@ export function PlayerDetail({
                 <p className="text-sm font-light text-slate-400 italic break-words">
                   {player.full_name}
                 </p>
+                {userRole === 'SUPERADMIN' && firstOpen && (
+                  <p className="text-xs text-amber-300">
+                    Primera apertura: <span className="font-bold">{firstOpen.actor_name}</span>
+                    <span className="text-slate-500"> · {new Date(firstOpen.first_opened_at).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+                  </p>
+                )}
               </div>
               <p className="hidden sm:flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs sm:text-sm font-bold text-slate-400">
                 {currentClubLogo && (

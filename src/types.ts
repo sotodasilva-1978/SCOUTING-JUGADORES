@@ -12,7 +12,8 @@ export interface Profile {
   email: string;
   role: UserRole;
   club_id: string;
-  category_id?: string;
+  category_id?: string | null;
+  category_ids?: string[] | null;
   active: boolean;
   can_print?: boolean;
   created_at: string;

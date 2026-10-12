@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase';
 import { cn } from '../lib/utils';
 import type { Client, PlanType } from '../types';
 import { PLAN_INFO } from '../types';
+import { BackupPanel } from './BackupPanel';
 
 const STATUS_LABEL: Record<string, { label: string; color: string }> = {
   active:  { label: 'Activa',   color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
@@ -306,6 +307,8 @@ export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
         </div>
         <ClubOverviewList key={listKey} onSelectClub={(id) => onViewClub?.(id)} />
       </div>
+
+      <BackupPanel />
 
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center">

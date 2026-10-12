@@ -1,11 +1,14 @@
 import type React from 'react';
-import { Shield, Users, Database, Save, CheckCircle, AlertCircle, UserPlus, Sliders, Upload, X, ChevronDown, Loader2, Eye, EyeOff, RefreshCw, Calendar, ArrowRight, Check, Trash2, Printer, PrinterCheck, KeyRound } from 'lucide-react';
+import { Shield, Users, Database, Save, CheckCircle, AlertCircle, UserPlus, Sliders, Upload, X, ChevronDown, Loader2, Eye, EyeOff, RefreshCw, Calendar, ArrowRight, Check, Trash2, Printer, PrinterCheck, KeyRound, Activity } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, useRef, useEffect } from 'react';
 import { cn, calculateCategory } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import type { UserRole, Profile, Client as ClientType, PaymentEntry, PlanType } from '../types';
 import { PLAN_INFO } from '../types';
+import { getTrainerCategories, TRAINER_CATEGORIES } from '../lib/trainerCategories';
+import { TrainerCategorySelector } from './TrainerCategorySelector';
+import { ActivityPanel } from './ActivityPanel';
 import {
   buildRatingWeightsPayload,
   ClubModelWeights,
@@ -37,7 +40,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editRole, setEditRole] = useState<UserRole>('SCOUT');
-  const [editCategory, setEditCategory] = useState('');
+  const [editCategories, setEditCategories] = useState<string[]>([]);
   const [editActive, setEditActive] = useState(true);
   const [editCanPrint, setEditCanPrint] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -45,7 +48,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteName, setInviteName] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('SCOUT');
-  const [inviteCategory, setInviteCategory] = useState('');
+  const [inviteCategories, setInviteCategories] = useState<string[]>([]);
   const [invitePassword, setInvitePassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [inviting, setInviting] = useState(false);
@@ -103,7 +106,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
   const startEdit = (p: Profile) => {
     setEditingId(p.id);
     setEditRole(p.role);
-    setEditCategory(p.category_id ?? '');
+    setEditCategories(getTrainerCategories(p));
     setEditActive(p.active);
     setEditCanPrint(!!p.can_print);
     setFeedback(null);
@@ -130,23 +133,27 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
   };
 
   const saveEdit = async (p: Profile) => {
+    if (!isAdmin) return;
     setSaving(true);
     const updatePayload: Record<string, unknown> = {
       role: editRole,
       active: editActive,
       can_print: editCanPrint,
       updated_at: new Date().toISOString(),
-      category_id: editRole === 'ENTREN' ? (editCategory || null) : null,
+      category_id: editRole === 'ENTREN' ? (editCategories[0] || null) : null,
+      category_ids: editRole === 'ENTREN' ? editCategories : [],
     };
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('profiles')
       .update(updatePayload)
-      .eq('id', p.id);
+      .eq('id', p.id)
+      .select('*')
+      .single();
     setSaving(false);
     if (error) {
       setFeedback({ id: p.id, ok: false, msg: error.message });
     } else {
-      setProfiles(prev => prev.map(x => x.id === p.id ? { ...x, role: editRole, active: editActive, can_print: editCanPrint } : x));
+      setProfiles(prev => prev.map(x => x.id === p.id ? data as Profile : x));
       setEditingId(null);
       setFeedback({ id: p.id, ok: true, msg: 'Guardado correctamente' });
       setTimeout(() => setFeedback(null), 3000);
@@ -155,7 +162,11 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail.trim() || !invitePassword.trim()) return;
+    if (!isAdmin || !inviteEmail.trim() || !invitePassword.trim()) return;
+    if (inviteRole === 'ENTREN' && inviteCategories.length === 0) {
+      setInviteResult({ ok: false, msg: 'Marca al menos una categoría para el entrenador.' });
+      return;
+    }
     setInviting(true);
     setInviteResult(null);
 
@@ -211,9 +222,8 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
       can_print: ['ADMIN', 'SUPERADMIN', 'PRESID'].includes(inviteRole),
       ...(clubId ? { club_id: clubId } : {}),
     };
-    if (inviteRole === 'ENTREN' && inviteCategory) {
-      profilePayload.category_id = inviteCategory;
-    }
+    profilePayload.category_id = inviteRole === 'ENTREN' ? (inviteCategories[0] || null) : null;
+    profilePayload.category_ids = inviteRole === 'ENTREN' ? inviteCategories : [];
 
     const { error: profileErr } = await supabase
       .from('profiles')
@@ -231,7 +241,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
     setInviteName('');
     setInvitePassword('');
     setInviteRole('SCOUT');
-    setInviteCategory('');
+    setInviteCategories([]);
     await loadProfiles();
   };
 
@@ -331,7 +341,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
               <div className="relative">
                 <select
                   value={(['SCOUT_F11','SCOUT_F8'].includes(inviteRole) ? 'SCOUT' : ['COORD_F11','COORD_F8'].includes(inviteRole) ? 'COORD' : inviteRole)}
-                  onChange={e => { setInviteRole(e.target.value as UserRole); setInviteCategory(''); }}
+                  onChange={e => { setInviteRole(e.target.value as UserRole); setInviteCategories([]); }}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-slate-200 outline-none focus:border-emerald-500/50 transition-all appearance-none"
                 >
                   {BASE_ROLES.map(r => (
@@ -343,27 +353,8 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
             </div>
 
             {inviteRole === 'ENTREN' && (
-              <div className="space-y-1.5 sm:col-span-2">
-                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Categoría que gestiona *</label>
-                <div className="relative">
-                  <select
-                    value={inviteCategory}
-                    onChange={e => setInviteCategory(e.target.value)}
-                    required
-                    className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-4 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-500/60 transition-all appearance-none"
-                  >
-                    <option value="">-- Selecciona categoría --</option>
-                    <option value="SENIOR">Senior</option>
-                    <option value="JUVENIL">Juvenil</option>
-                    <option value="CADETE">Cadete</option>
-                    <option value="INFANTIL">Infantil</option>
-                    <option value="ALEVÍN">Alevín</option>
-                    <option value="BENJAMÍN">Benjamín</option>
-                    <option value="PRE-BENJAMÍN">Pre-Benjamín</option>
-                  </select>
-                  <ChevronDown size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
-                </div>
-                <p className="text-[9px] text-amber-500/70 font-bold uppercase tracking-wide px-1">El entrenador solo verá jugadores de esta categoría</p>
+              <div className="sm:col-span-2">
+                <TrainerCategorySelector value={inviteCategories} onChange={setInviteCategories} disabled={inviting} />
               </div>
             )}
 
@@ -423,7 +414,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
           <div className="flex justify-end pt-2">
             <button
               type="submit"
-              disabled={inviting || !inviteEmail.trim() || !invitePassword.trim()}
+              disabled={inviting || !inviteEmail.trim() || !invitePassword.trim() || (inviteRole === 'ENTREN' && inviteCategories.length === 0)}
               className="flex items-center gap-2 px-6 py-2.5 bg-emerald-600 text-slate-900 font-black text-xs uppercase tracking-widest rounded-xl hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
             >
               {inviting ? <Loader2 size={14} className="animate-spin" /> : <UserPlus size={14} />}
@@ -465,6 +456,11 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-bold text-slate-200 leading-tight whitespace-normal break-words">{p.full_name || '—'}</p>
                     <p className="hidden sm:block text-xs text-slate-500 truncate">{p.email}</p>
+                    {p.role === 'ENTREN' && !isEditing && (
+                      <p className="text-xs text-amber-300 mt-1 whitespace-normal">
+                        {getTrainerCategories(p).map(id => TRAINER_CATEGORIES.find(([category]) => category === id)?.[1] ?? id).join(' · ') || 'Sin categorías asignadas'}
+                      </p>
+                    )}
                   </div>
 
                   {/* Role badge (view mode) */}
@@ -654,26 +650,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                     </div>
 
                     {editRole === 'ENTREN' && (
-                      <div className="space-y-1.5">
-                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Categoría que gestiona</label>
-                        <div className="relative">
-                          <select
-                            value={editCategory}
-                            onChange={e => setEditCategory(e.target.value)}
-                            className="w-full bg-slate-800 border border-amber-500/30 rounded-xl px-4 py-2.5 text-sm text-slate-200 outline-none focus:border-amber-500/60 transition-all appearance-none"
-                          >
-                            <option value="">-- Sin asignar --</option>
-                            <option value="SENIOR">Senior</option>
-                            <option value="JUVENIL">Juvenil</option>
-                            <option value="CADETE">Cadete</option>
-                            <option value="INFANTIL">Infantil</option>
-                            <option value="ALEVÍN">Alevín</option>
-                            <option value="BENJAMÍN">Benjamín</option>
-                            <option value="PRE-BENJAMÍN">Pre-Benjamín</option>
-                          </select>
-                          <ChevronDown size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
-                        </div>
-                      </div>
+                      <TrainerCategorySelector value={editCategories} onChange={setEditCategories} disabled={saving} />
                     )}
 
                     {(editRole === 'SCOUT' || editRole === 'SCOUT_F11' || editRole === 'SCOUT_F8') && (
@@ -1158,6 +1135,7 @@ export function SettingsPanel({
     ? [
         { id: 'usuarios', label: 'Usuarios y Roles', icon: Users },
         { id: 'club', label: 'Configuración Club', icon: Shield },
+        { id: 'activity', label: 'Seguimiento', icon: Activity },
         { id: 'ratings', label: 'Pesos Valoración', icon: Sliders },
         { id: 'database', label: 'Base de Datos', icon: Database },
       ]
@@ -1200,6 +1178,8 @@ export function SettingsPanel({
 
         <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl p-6 md:p-8 backdrop-blur-sm">
           {activeTab === 'usuarios' && <UsersTab currentUserRole={currentRole} clubId={clubId} />}
+
+          {activeTab === 'activity' && isSuperAdmin && <ActivityPanel clientId={clubId} />}
 
           {activeTab === 'ratings' && (
             <div className="space-y-8">

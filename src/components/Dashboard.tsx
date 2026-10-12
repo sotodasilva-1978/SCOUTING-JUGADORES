@@ -45,7 +45,7 @@ const ScoutSummaryCard = memo(({ players }: { players: Player[] }) => {
   const categoryDistribution = useMemo(() => {
     const dist: Record<string, number> = {
       'SENIOR': 0, 'JUVENIL': 0, 'CADETE': 0,
-      'INFANTIL': 0, 'ALEVÍN': 0, 'BENJAMÍN': 0, 'PRE-BENJAMÍN': 0, 'SIN REGISTRO': 0, 'DEBUTANTE': 0
+      'INFANTIL': 0, 'ALEVÍN': 0, 'BENJAMÍN': 0, 'PRE-BENJAMÍN': 0, 'SIN REGISTRO': 0, 'MINIS': 0
     };
     players.forEach(p => {
       if (!p) return;
@@ -53,7 +53,7 @@ const ScoutSummaryCard = memo(({ players }: { players: Player[] }) => {
       if (dist[cat] !== undefined) dist[cat]++;
       else dist['SIN REGISTRO']++;
     });
-    const alevinesPlus = dist['ALEVÍN'] + dist['BENJAMÍN'] + dist['PRE-BENJAMÍN'] + dist['DEBUTANTE'];
+    const alevinesPlus = dist['ALEVÍN'] + dist['BENJAMÍN'] + dist['PRE-BENJAMÍN'] + dist['MINIS'];
     return [
       { name: 'Senior', value: dist['SENIOR'], color: '#8b5cf6' },
       { name: 'Juvenil', value: dist['JUVENIL'], color: '#ec4899' },

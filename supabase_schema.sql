@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   role TEXT NOT NULL CHECK (role IN ('SUPERADMIN', 'ADMIN_CLUB', 'SCOUT', 'GUEST')),
   club_id UUID REFERENCES clubs(id),
   category_id TEXT,
+  category_ids TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   active BOOLEAN DEFAULT true,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()

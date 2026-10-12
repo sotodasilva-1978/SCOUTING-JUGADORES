@@ -1,8 +1,8 @@
-import { useState, useMemo, lazy, Suspense } from 'react';
+import { useState, useMemo, lazy, Suspense, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { LoginPage } from './components/LoginPage';
-import { Plus, Loader2 } from 'lucide-react';
+import { Plus, Loader2, ArrowLeft } from 'lucide-react';
 
 const Dashboard = lazy(() => import('./components/Dashboard').then(m => ({ default: m.Dashboard })));
 const PlayerList = lazy(() => import('./components/PlayerList').then(m => ({ default: m.PlayerList })));
@@ -23,7 +23,9 @@ const MyBestTeam = lazy(() => import('./components/MyBestTeam').then(m => ({ def
 import { Player, Match, Report, Video, HistoryLog, Profile, UserRole, Client } from './types';
 import { supabase, signOut, getOrCreateProfile } from './lib/supabase';
 import { findOrCreateClub } from './lib/clubs';
+import { getTrainerCategories } from './lib/trainerCategories';
 import { fetchVisibleClubNames } from './lib/clubVisibility';
+import { recordActivity, recordFirstPlayerOpen } from './lib/activity';
 import { computeAge, calculateCategory, isF11Category, isF8Category, parseDictatedList } from './lib/utils';
 import {
   applyClubModelToPlayer,
@@ -73,6 +75,7 @@ export default function App() {
   const [videos, setVideos] = useState<Video[]>([]);
 
   const [activeTab, setActiveTab] = useState('dashboard');
+  const tabHistory = useRef<string[]>([]);
   const [selectedPlayer, setSelectedPlayer] = useState<Player | null>(null);
   const [selectedPlayerTab, setSelectedPlayerTab] = useState('resumen');
   const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
@@ -80,6 +83,7 @@ export default function App() {
   const [selectedClub, setSelectedClub] = useState<string | null>(null);
   const [playerClubFilter, setPlayerClubFilter] = useState<string | undefined>(undefined);
   const [playerStatusFilter, setPlayerStatusFilter] = useState<string | undefined>(undefined);
+  const [playerCategoryFilter, setPlayerCategoryFilter] = useState<string | undefined>(undefined);
   const [editingPlayer, setEditingPlayer] = useState<Player | null>(null);
   const [editingReport, setEditingReport] = useState<Report | null>(null);
   const [isNewMatchOpen, setIsNewMatchOpen] = useState(false);
@@ -87,6 +91,7 @@ export default function App() {
   const [reportToCreate, setReportToCreate] = useState<{playerId?: string, matchId?: string, mode?: 'RAPID' | 'COMPLETE'} | null>(null);
 
   // Auth state
+  const [sessionUser, setSessionUser] = useState<{ id: string; email: string } | null>(null);
   const [userProfile, setUserProfile] = useState<Profile | null>(null);
   const [client, setClient] = useState<Client | null>(null);
   const [allClients, setAllClients] = useState<Client[]>([]);
@@ -97,6 +102,24 @@ export default function App() {
 
   const userRole = (userProfile?.role ?? 'SCOUT') as UserRole;
   const userId = userProfile?.user_id ?? '';
+
+  const navigateToTab = (tab: string) => {
+    if (tab === activeTab) return;
+    tabHistory.current.push(activeTab);
+    setActiveTab(tab);
+  };
+
+  const goBack = () => {
+    const previousTab = tabHistory.current.pop();
+    if (!previousTab) return;
+    if (activeTab === 'player_detail') setSelectedPlayer(null);
+    if (activeTab === 'club_detail') setSelectedClub(null);
+    if (activeTab === 'report_form') {
+      setReportToCreate(null);
+      setEditingReport(null);
+    }
+    setActiveTab(previousTab);
+  };
 
   // Permiso de impresión: individual por usuario (gestionable en Usuarios y Roles),
   // no depende del rol. ADMIN/SUPERADMIN siempre pueden, para no bloquearse a sí mismos.
@@ -110,43 +133,48 @@ export default function App() {
     : (userProfile?.club_id ?? null);
 
   useEffect(() => {
-    // getSession() puede quedarse colgado indefinidamente en móvil/PWA si un
-    // lock del Navigator LockManager de una sesión anterior nunca se liberó
-    // (bug conocido de supabase-js). Sin este timeout, la pantalla de carga
-    // inicial se queda girando para siempre y la app nunca arranca.
-    let settled = false;
-    const authTimeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      console.warn('Timeout esperando la sesión de Supabase; continuando sin sesión restaurada.');
-      setAuthLoading(false);
-      setLoading(false);
-    }, 6000);
+    let isMounted = true;
 
+    // Timeout de seguridad de 4s para no dejar la pantalla bloqueada si el lock o la red tardan
+    const authTimeout = setTimeout(() => {
+      if (isMounted) {
+        setAuthLoading(false);
+        setLoading(false);
+      }
+    }, 4000);
+
+    // 1. Obtener la sesión inicial
     supabase.auth.getSession()
-      .then(async ({ data: { session } }) => {
-        if (session) {
-          const profile = await getOrCreateProfile(session.user.id, session.user.email!);
-          if (!settled) setUserProfile(profile);
+      .then(({ data: { session } }) => {
+        if (!isMounted) return;
+        if (session?.user?.email) {
+          setSessionUser({ id: session.user.id, email: session.user.email });
+        } else {
+          setAuthLoading(false);
+          setLoading(false);
         }
       })
       .catch((error) => {
         console.error('No se pudo restaurar la sesión:', error);
+        if (isMounted) {
+          setAuthLoading(false);
+          setLoading(false);
+        }
       })
       .finally(() => {
         clearTimeout(authTimeout);
-        if (settled) return;
-        settled = true;
-        setAuthLoading(false);
-        setLoading(false);
       });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (session) {
-        const profile = await getOrCreateProfile(session.user.id, session.user.email!);
-        setUserProfile(profile);
-        setAuthLoading(false);
+    // 2. Suscribirse a cambios de estado de autenticación.
+    // IMPORTANTE: El callback de onAuthStateChange NO debe ser asíncrono bloqueante
+    // ni ejecutar llamadas a Supabase DB con await directamente dentro del listener,
+    // ya que eso causa un deadlock con el lock interno de signInWithPassword.
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
+      if (session?.user?.email) {
+        setSessionUser({ id: session.user.id, email: session.user.email });
       } else {
+        setSessionUser(null);
         setUserProfile(null);
         setViewAsClubId(null);
         setAuthLoading(false);
@@ -155,10 +183,51 @@ export default function App() {
     });
 
     return () => {
+      isMounted = false;
       clearTimeout(authTimeout);
       subscription.unsubscribe();
     };
   }, []);
+
+  // Cargar perfil en efecto desacoplado para liberar el hilo de autenticación inmediatamente
+  useEffect(() => {
+    if (!sessionUser) return;
+    let isCurrent = true;
+
+    getOrCreateProfile(sessionUser.id, sessionUser.email)
+      .then((profile) => {
+        if (!isCurrent) return;
+        setUserProfile(profile);
+      })
+      .catch((error) => {
+        console.error('Error al cargar perfil de usuario:', error);
+      })
+      .finally(() => {
+        if (isCurrent) {
+          setAuthLoading(false);
+        }
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [sessionUser?.id, sessionUser?.email]);
+
+  // Actualizar asignaciones al volver a la app tras un cambio administrativo.
+  useEffect(() => {
+    if (!sessionUser) return;
+    let isCurrent = true;
+    const refreshProfile = async () => {
+      const { data, error } = await supabase.from('profiles').select('*')
+        .eq('user_id', sessionUser.id).maybeSingle();
+      if (isCurrent && !error) setUserProfile(data as Profile | null);
+    };
+    window.addEventListener('focus', refreshProfile);
+    return () => {
+      isCurrent = false;
+      window.removeEventListener('focus', refreshProfile);
+    };
+  }, [sessionUser?.id]);
 
   useEffect(() => {
     if (!userProfile || !effectiveClubId) return;
@@ -190,6 +259,20 @@ export default function App() {
       });
   }, [userProfile?.user_id, effectiveClubId]);
 
+  // Copia de seguridad automática (Plataforma → Copias de seguridad): solo el
+  // SUPERADMIN, y solo si la activó en este navegador.
+  useEffect(() => {
+    if (userRole !== 'SUPERADMIN') return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let cancelled = false;
+    import('./lib/backupLocal').then(({ runAutoBackupIfDue }) => {
+      if (cancelled) return;
+      runAutoBackupIfDue(supabase);
+      timer = setInterval(() => runAutoBackupIfDue(supabase), 15 * 60 * 1000);
+    });
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [userRole]);
+
   useEffect(() => {
     if (userRole !== 'SUPERADMIN') { setAllClients([]); return; }
     supabase
@@ -201,11 +284,14 @@ export default function App() {
 
   const handleLogout = async () => {
     await signOut();
+    setSessionUser(null);
+    setUserProfile(null);
     setPlayers([]);
     setMatches([]);
     setReports([]);
     setVideos([]);
     setViewAsClubId(null);
+    tabHistory.current = [];
     setActiveTab('dashboard');
   };
 
@@ -218,8 +304,9 @@ export default function App() {
 
   // Jugadores filtrados según rol
   const scopedPlayers = useMemo(() => {
-    if (userRole === 'ENTREN' && userProfile?.category_id) {
-      return players.filter(p => calculateCategory(p.birth_year, p.birth_date) === userProfile.category_id);
+    if (userRole === 'ENTREN') {
+      const categories = getTrainerCategories(userProfile);
+      return players.filter(p => categories.includes(calculateCategory(p.birth_year, p.birth_date)));
     }
     if (userRole === 'SCOUT_F11' || userRole === 'COORD_F11') {
       return players.filter(p => isF11Category(calculateCategory(p.birth_year, p.birth_date)));
@@ -228,14 +315,15 @@ export default function App() {
       return players.filter(p => isF8Category(calculateCategory(p.birth_year, p.birth_date)));
     }
     return players;
-  }, [players, userRole, userProfile?.category_id]);
+  }, [players, userRole, userProfile?.category_id, userProfile?.category_ids]);
 
   // Informes filtrados según rol
   const scopedReports = useMemo(() => {
-    if (userRole === 'ENTREN' && userProfile?.category_id) {
+    if (userRole === 'ENTREN') {
+      const categories = getTrainerCategories(userProfile);
       return reports.filter(r => {
         const p = players.find(pl => pl.id === r.player_id);
-        return p && calculateCategory(p.birth_year, p.birth_date) === userProfile.category_id;
+        return p && categories.includes(calculateCategory(p.birth_year, p.birth_date));
       });
     }
     if (userRole === 'SCOUT_F11' || userRole === 'COORD_F11') {
@@ -251,7 +339,13 @@ export default function App() {
       });
     }
     return reports;
-  }, [reports, players, userRole, userProfile?.category_id]);
+  }, [reports, players, userRole, userProfile?.category_id, userProfile?.category_ids]);
+
+  const scopedVideos = useMemo(() => {
+    if (userRole !== 'ENTREN') return videos;
+    const playerIds = new Set(scopedPlayers.map(player => player.id));
+    return videos.filter(video => playerIds.has(video.player_id));
+  }, [videos, userRole, scopedPlayers]);
 
   const findReusableReport = (incoming: { player_id: string; match_id?: string; report_date?: string }) => {
     const samePlayerReports = reports
@@ -382,14 +476,20 @@ export default function App() {
 
   const handleSelectPlayer = (player: Player, tab: string = 'resumen') => {
     const freshPlayer = players.find(p => p.id === player.id) || player;
+    void recordFirstPlayerOpen({
+      clientId: freshPlayer.owner_club_id || effectiveClubId,
+      actorId: userId,
+      actorName: userProfile?.full_name || userProfile?.email || sessionUser?.email || 'Usuario',
+      playerId: freshPlayer.id,
+    });
     setSelectedPlayer(freshPlayer);
     setSelectedPlayerTab(tab);
-    setActiveTab('player_detail');
+    navigateToTab('player_detail');
   };
 
   const handleSelectMatch = (match: Match) => {
     setSelectedMatch(match);
-    setActiveTab('match_detail');
+    navigateToTab('match_detail');
   };
 
   const applyCurrentClubModel = (player: Player) => applyClubModelToPlayer(player, clubModelWeights);
@@ -568,6 +668,14 @@ export default function App() {
   };
 
   const handleSavePlayer = async (newPlayerData: any) => {
+    if (userRole === 'ENTREN') {
+      const birthYear = Number(newPlayerData.birth_year) || (editingPlayer ? undefined : 2005);
+      const category = calculateCategory(birthYear, newPlayerData.birth_date);
+      if (!getTrainerCategories(userProfile).includes(category)) {
+        alert('Solo puedes guardar jugadores de las categorías que te ha asignado el administrador.');
+        return;
+      }
+    }
     if (editingPlayer) {
       const updatedPlayer = applyCurrentClubModel({
         ...editingPlayer, 
@@ -613,6 +721,7 @@ export default function App() {
         const cleaned = await preparePlayerForDB(updatedPlayer);
         const { error } = await supabase.from('players').update(cleaned).eq('id', updatedPlayer.id);
         if (error) console.error('Supabase update error:', error);
+        else void recordActivity({ clientId: updatedPlayer.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_updated', entityType: 'jugador', entityId: updatedPlayer.id, entityLabel: updatedPlayer.full_name });
       } catch (err) {
         console.error('Supabase update failed:', err);
       }
@@ -683,6 +792,7 @@ export default function App() {
           alert('Error al guardar en la base de datos: ' + error.message);
         } else if (data && data[0]) {
           setPlayers(prev => [applyCurrentClubModel(data[0] as Player), ...prev.filter(p => p.id !== newPlayer.id)]);
+          void recordActivity({ clientId: data[0].owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_created', entityType: 'jugador', entityId: data[0].id, entityLabel: data[0].full_name });
         }
       } catch (err) {
         console.error('Supabase insert failed:', err);
@@ -717,7 +827,7 @@ export default function App() {
   const handleDeletePlayer = async (playerId: string) => {
     setPlayers(players.filter(p => p.id !== playerId));
     setSelectedPlayer(null);
-    setActiveTab('players');
+    navigateToTab('players');
 
     // Supabase
     await supabase.from('players').delete().eq('id', playerId);
@@ -729,6 +839,10 @@ export default function App() {
   };
 
   const handleUpdatePlayer = async (updatedPlayer: Player) => {
+    if (userRole === 'ENTREN' && !getTrainerCategories(userProfile).includes(calculateCategory(updatedPlayer.birth_year, updatedPlayer.birth_date))) {
+      alert('Solo puedes guardar jugadores de las categorías que te ha asignado el administrador.');
+      return;
+    }
     const normalizedPlayer = applyCurrentClubModel(updatedPlayer);
 
     // Local update for immediate feedback
@@ -750,6 +864,8 @@ export default function App() {
         if (error) {
           console.error('Error updating player in Supabase:', error);
           alert('Error al actualizar en la base de datos: ' + error.message);
+        } else {
+          void recordActivity({ clientId: normalizedPlayer.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_updated', entityType: 'jugador', entityId: normalizedPlayer.id, entityLabel: normalizedPlayer.full_name });
         }
       } else {
         console.warn('Cannot update player with non-UUID id in Supabase');
@@ -763,7 +879,7 @@ export default function App() {
   const handleCreateReport = (playerId?: string, matchId?: string, mode: 'RAPID' | 'COMPLETE' = 'RAPID') => {
     setEditingReport(null);
     setReportToCreate({ playerId, matchId, mode });
-    setActiveTab('report_form');
+    navigateToTab('report_form');
   };
 
   const handleEditReport = (report: Report) => {
@@ -773,7 +889,7 @@ export default function App() {
       matchId: report.match_id, 
       mode: report.technical_comment || report.tactical_comment ? 'COMPLETE' : 'RAPID' 
     });
-    setActiveTab('report_form');
+    navigateToTab('report_form');
   };
 
   const handleDeleteReport = async (reportId: string) => {
@@ -827,6 +943,7 @@ export default function App() {
       return;
     }
     setMatches(prev => [inserted?.[0] ?? newMatch, ...prev]);
+    if (inserted?.[0]) void recordActivity({ clientId: effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'match_created', entityType: 'partido', entityId: inserted[0].id, entityLabel: `${newMatch.home_team} - ${newMatch.away_team}` });
   };
 
   const handleMergeReports = async (reportIds: string[]) => {
@@ -948,12 +1065,16 @@ export default function App() {
         const { error } = await supabase.from('reports').update(cleanedReport).eq('id', effectiveEditingReport.id);
         if (error) throw error;
         setReports(prev => prev.map(r => r.id === effectiveEditingReport!.id ? reportData : r));
+        const reportPlayer = players.find(player => player.id === reportData.player_id);
+        void recordActivity({ clientId: reportPlayer?.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'report_saved', entityType: 'informe', entityId: effectiveEditingReport.id, entityLabel: reportPlayer?.full_name || 'Informe de jugador' });
       } else {
         const { data: inserted, error } = await supabase.from('reports').insert([cleanedReport]).select();
         if (error) throw error;
         if (inserted && inserted[0]) {
           finalReportId = inserted[0].id;
           setReports(prev => [{ ...reportData, id: finalReportId }, ...prev.filter(r => r.id !== reportData.id)]);
+          const reportPlayer = players.find(player => player.id === reportData.player_id);
+          void recordActivity({ clientId: reportPlayer?.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'report_saved', entityType: 'informe', entityId: finalReportId, entityLabel: reportPlayer?.full_name || 'Informe de jugador' });
         } else {
           setReports(prev => [reportData, ...prev]);
         }
@@ -1077,7 +1198,7 @@ export default function App() {
       }
     }
 
-    setActiveTab('reports');
+    navigateToTab('reports');
     setReportToCreate(null);
     setEditingReport(null);
   };
@@ -1129,6 +1250,8 @@ export default function App() {
         setReports(prev => reusableReport
           ? prev.map(report => report.id === reusableReport.id ? data[0] as Report : report)
           : [data[0] as Report, ...prev.filter(r => r.id !== newNote.id)]);
+        const notePlayer = players.find(player => player.id === playerId);
+        void recordActivity({ clientId: notePlayer?.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'report_saved', entityType: 'informe', entityId: data[0].id, entityLabel: notePlayer?.full_name || 'Nota de campo' });
       }
     } catch (err) {
       console.error('Error saving field note:', err);
@@ -1187,6 +1310,10 @@ export default function App() {
     };
 
     if (error) console.error('Error guardando vídeo:', error);
+    if (!error && data) {
+      const videoPlayer = players.find(player => player.id === videoData.player_id);
+      void recordActivity({ clientId: videoPlayer?.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'video_saved', entityType: 'vídeo', entityId: data.id, entityLabel: videoToInsert.title });
+    }
 
     setVideos(prev => [newVideo, ...prev]);
     setPlayers(prev => prev.map(p => p.id === videoData.player_id ? { ...p, has_video: true } : p));
@@ -1199,6 +1326,7 @@ export default function App() {
 
   const playerDetailProps = useMemo(() => {
     if (!selectedPlayer) return null;
+    if (userRole === 'ENTREN' && !scopedPlayers.some(p => p.id === selectedPlayer.id)) return null;
     return {
       player: players.find(p => p.id === selectedPlayer.id) || selectedPlayer,
       reports: reports.filter(r => r.player_id === selectedPlayer.id),
@@ -1206,17 +1334,17 @@ export default function App() {
       videos: videos.filter(v => v.player_id === selectedPlayer.id),
       history: buildPlayerHistoryFromTimestamps(players.find(p => p.id === selectedPlayer.id) || selectedPlayer)
     };
-  }, [selectedPlayer, players, reports, matches, videos]);
+  }, [selectedPlayer, players, reports, matches, videos, userRole, scopedPlayers]);
 
   const matchDetailProps = useMemo(() => {
     if (!selectedMatch) return null;
     return {
       match: selectedMatch,
-      players: players.filter(p => p && (selectedMatch.observed_players_ids || []).includes(p.id)),
-      reports: reports.filter(r => r.match_id === selectedMatch.id),
-      videos: videos.filter(v => v.match_id === selectedMatch.id)
+      players: scopedPlayers.filter(p => p && (selectedMatch.observed_players_ids || []).includes(p.id)),
+      reports: scopedReports.filter(r => r.match_id === selectedMatch.id),
+      videos: scopedVideos.filter(v => v.match_id === selectedMatch.id)
     };
-  }, [selectedMatch, players, reports, videos]);
+  }, [selectedMatch, scopedPlayers, scopedReports, scopedVideos]);
 
   const renderContent = () => {
     if (activeTab === 'player_detail' && selectedPlayer && playerDetailProps) {
@@ -1230,10 +1358,7 @@ export default function App() {
         userRole={userRole}
         userId={userId}
         canPrint={canPrint}
-        onBack={() => {
-          setSelectedPlayer(null);
-          setActiveTab('players');
-        }} 
+        onBack={goBack}
         onDelete={() => handleDeletePlayer(selectedPlayer.id)}
         onEdit={() => handleEditPlayer(selectedPlayer)}
         onCreateReport={() => handleCreateReport(selectedPlayer.id)}
@@ -1253,7 +1378,7 @@ export default function App() {
         players={matchDetailProps.players}
         reports={matchDetailProps.reports}
         videos={matchDetailProps.videos}
-        onBack={() => setActiveTab('matches')}
+        onBack={goBack}
         onAddPlayer={() => setIsQuickAddOpen(true)}
         onLinkPlayer={() => setIsLinkPlayerOpen(true)}
         onUnlinkPlayer={handleUnlinkPlayerFromMatch}
@@ -1268,10 +1393,13 @@ export default function App() {
         <ClubDetail
           clubName={selectedClub}
           ownerClubId={effectiveClubId}
-          onBack={() => {
-            setSelectedClub(null);
-            setActiveTab('teams');
+          onViewPlayers={(clubName, category) => {
+            setPlayerClubFilter(clubName);
+            setPlayerCategoryFilter(category);
+            setPlayerStatusFilter(undefined);
+            navigateToTab('players');
           }}
+          onBack={goBack}
         />
       );
     }
@@ -1288,9 +1416,7 @@ export default function App() {
         userId={userId}
         onSave={handleSaveReport}
         onCancel={() => {
-          setReportToCreate(null);
-          setEditingReport(null);
-          setActiveTab('reports');
+          goBack();
         }}
       />;
     }
@@ -1300,26 +1426,28 @@ export default function App() {
         return <Dashboard
           onSelectPlayer={handleSelectPlayer}
           onSelectMatch={handleSelectMatch}
-          onTabChange={setActiveTab}
+          onTabChange={navigateToTab}
           onNavigatePlayers={(statusFilter) => {
             setPlayerStatusFilter(statusFilter);
             setPlayerClubFilter(undefined);
-            setActiveTab('players');
+            setPlayerCategoryFilter(undefined);
+            navigateToTab('players');
           }}
           players={scopedPlayers}
           matches={matches}
           reports={scopedReports}
-          videos={videos}
+          videos={scopedVideos}
           client={client}
         />;
       case 'players':
         return <PlayerList
-          key={`${playerClubFilter ?? 'all'}-${playerStatusFilter ?? 'all'}`}
+          key={`${playerClubFilter ?? 'all'}-${playerStatusFilter ?? 'all'}-${playerCategoryFilter ?? 'all'}`}
           players={scopedPlayers}
           onSelectPlayer={handleSelectPlayer}
           onNewPlayer={() => setIsQuickAddOpen(true)}
           initialClubFilter={playerClubFilter}
           initialStatusFilter={playerStatusFilter}
+          initialCategoryFilter={playerCategoryFilter}
         />;
       case 'teams':
         return (
@@ -1327,11 +1455,13 @@ export default function App() {
             ownerClubId={effectiveClubId}
             onSelectClub={(name) => {
               setSelectedClub(name);
-              setActiveTab('club_detail');
+              navigateToTab('club_detail');
             }}
             onViewPlayers={(clubName) => {
               setPlayerClubFilter(clubName);
-              setActiveTab('players');
+              setPlayerCategoryFilter(undefined);
+              setPlayerStatusFilter(undefined);
+              navigateToTab('players');
             }}
           />
         );
@@ -1368,22 +1498,23 @@ export default function App() {
         />;
       case 'platform':
         return userRole === 'SUPERADMIN' ? (
-          <PlatformAdmin onViewClub={(id) => { setViewAsClubId(id); setActiveTab('settings'); }} />
+          <PlatformAdmin onViewClub={(id) => { setViewAsClubId(id); navigateToTab('settings'); }} />
         ) : null;
       default:
         return <Dashboard
           onSelectPlayer={handleSelectPlayer}
           onSelectMatch={handleSelectMatch}
-          onTabChange={setActiveTab}
+          onTabChange={navigateToTab}
           onNavigatePlayers={(statusFilter) => {
             setPlayerStatusFilter(statusFilter);
             setPlayerClubFilter(undefined);
-            setActiveTab('players');
+            setPlayerCategoryFilter(undefined);
+            navigateToTab('players');
           }}
           players={scopedPlayers}
           matches={matches}
           reports={scopedReports}
-          videos={videos}
+          videos={scopedVideos}
           client={client}
         />;
     }
@@ -1412,8 +1543,8 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         setActiveTab={(tab) => {
-          if (tab === 'players') { setPlayerClubFilter(undefined); setPlayerStatusFilter(undefined); }
-          setActiveTab(tab);
+          if (tab === 'players') { setPlayerClubFilter(undefined); setPlayerStatusFilter(undefined); setPlayerCategoryFilter(undefined); }
+          navigateToTab(tab);
         }}
         role={userRole}
         userProfile={userProfile}
@@ -1428,7 +1559,17 @@ export default function App() {
         <header className="border-b border-slate-800/80 flex flex-col bg-slate-950/60 backdrop-blur-xl sticky top-0 z-30">
           <div className="h-16 flex items-center justify-between px-4 md:px-8 lg:px-10 shrink-0">
             {/* Izquierda: breadcrumb */}
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={goBack}
+                disabled={tabHistory.current.length === 0}
+                aria-label="Volver a la pantalla anterior"
+                title="Volver a la pantalla anterior"
+                className="w-10 h-10 shrink-0 flex items-center justify-center rounded-xl border border-slate-800 bg-slate-900 text-slate-300 transition-colors hover:border-emerald-500/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ArrowLeft size={18} />
+              </button>
                <div className="flex items-center gap-2.5 lg:hidden min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-emerald-700 flex items-center justify-center font-black text-slate-950 italic shadow-lg shadow-emerald-500/20 shrink-0">U</div>
                   {userRole === 'SUPERADMIN' && allClients && allClients.length > 0 ? (
@@ -1511,7 +1652,7 @@ export default function App() {
           <LinkPlayerModal
             isOpen={isLinkPlayerOpen}
             onClose={() => setIsLinkPlayerOpen(false)}
-            allPlayers={players}
+            allPlayers={scopedPlayers}
             alreadyLinkedIds={selectedMatch?.observed_players_ids || []}
             onLink={handleLinkPlayerToMatch}
           />

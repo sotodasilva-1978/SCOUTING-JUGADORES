@@ -19,16 +19,22 @@ export function LoginPage() {
     e.preventDefault();
     setError(null);
     setLoading(true);
-    const { error: err } = await signIn(email, password);
-    setLoading(false);
-    if (err) {
-      if (err.message.includes('Invalid login credentials')) {
-        setError('Email o contraseña incorrectos.');
-      } else if (err.message.includes('Email not confirmed')) {
-        setError('Debes confirmar tu email antes de acceder.');
-      } else {
-        setError(err.message);
+    try {
+      const { error: err } = await signIn(email.trim(), password);
+      if (err) {
+        setLoading(false);
+        if (err.message.includes('Invalid login credentials')) {
+          setError('Email o contraseña incorrectos.');
+        } else if (err.message.includes('Email not confirmed')) {
+          setError('Debes confirmar tu email antes de acceder.');
+        } else {
+          setError(err.message);
+        }
       }
+      // Si no hay error, el estado de sesión en App.tsx actualizará la interfaz de inmediato.
+    } catch (err: any) {
+      setLoading(false);
+      setError(err?.message || 'Error inesperado al iniciar sesión.');
     }
   };
 

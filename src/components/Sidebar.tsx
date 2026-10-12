@@ -73,12 +73,11 @@ export const Sidebar = React.memo(function Sidebar({ activeTab, setActiveTab, ro
   const dragMoved = React.useRef(false);
 
   const ALL_ROLES = ['ADMIN', 'COORD', 'COORD_F11', 'COORD_F8', 'PRESID', 'ENTREN', 'SCOUT', 'SCOUT_F11', 'SCOUT_F8', 'SUPERADMIN'];
-  const SCOUTS_AND_UP = ['ADMIN', 'COORD', 'COORD_F11', 'COORD_F8', 'PRESID', 'SCOUT', 'SCOUT_F11', 'SCOUT_F8', 'SUPERADMIN'];
 
   const navItems = [
     { id: 'dashboard',    label: 'Dashboard', icon: LayoutDashboard, roles: ALL_ROLES },
     { id: 'players',      label: 'Jugadores', icon: Users,           roles: ALL_ROLES },
-    { id: 'comparativas', label: 'Comparar',  icon: Crosshair,       roles: SCOUTS_AND_UP },
+    { id: 'comparativas', label: 'Comparar',  icon: Crosshair,       roles: ALL_ROLES },
     { id: 'mbt',          label: 'MBT',       icon: LayoutTemplate,  roles: ALL_ROLES },
     { id: 'matches',      label: 'Agenda',    icon: Trophy,          roles: ALL_ROLES },
     { id: 'reports',      label: 'Archivo',   icon: ClipboardList,   roles: ALL_ROLES },

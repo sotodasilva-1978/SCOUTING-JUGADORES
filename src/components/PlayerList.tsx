@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { cn, formatRating, getStatusColor, getStatusLabel, calculateCategory, sortCategories, sortPositions, POSITION_ORDER, getSportName } from '../lib/utils';
 import { memo, useMemo, useState, ReactNode } from 'react';
 import { Player } from '../types';
+import { normalizeClubName } from '../lib/clubs';
 
 const CATEGORY_COLORS: Record<string, string> = {
   SENIOR: '#8b5cf6',
@@ -15,7 +16,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   BENJAMIN: '#fbbf24',
   'PRE-BENJAMÍN': '#fbbf24',
   'PRE-BENJAMIN': '#fbbf24',
-  DEBUTANTE: '#fbbf24',
+  MINIS: '#fbbf24',
   'SIN REGISTRO': '#475569',
 };
 
@@ -25,17 +26,19 @@ export const PlayerList = memo(function PlayerList({
   onNewPlayer,
   initialClubFilter,
   initialStatusFilter,
+  initialCategoryFilter,
 }: {
   players: Player[],
   onSelectPlayer: (player: Player, tab?: string) => void,
   onNewPlayer: () => void,
   initialClubFilter?: string,
   initialStatusFilter?: string,
+  initialCategoryFilter?: string,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState(initialStatusFilter || 'ALL');
   const [posFilter, setPosFilter] = useState('ALL');
-  const [catFilter, setCatFilter] = useState('ALL');
+  const [catFilter, setCatFilter] = useState(initialCategoryFilter || 'ALL');
   const [clubFilter, setClubFilter] = useState(initialClubFilter || 'ALL');
   const [ratingFilter, setRatingFilter] = useState('ALL');
   const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' } | null>(null);
@@ -68,7 +71,7 @@ export const PlayerList = memo(function PlayerList({
       const matchesStatus = statusFilter === 'ALL' || allowedStatuses.includes(p.status || '');
       const matchesPos = posFilter === 'ALL' || p.main_position === posFilter;
       const matchesCat = catFilter === 'ALL' || calculateCategory(p.birth_year, p.birth_date) === catFilter;
-      const matchesClub = clubFilter === 'ALL' || p.club_name === clubFilter;
+      const matchesClub = clubFilter === 'ALL' || normalizeClubName(pClubName) === normalizeClubName(clubFilter);
       
       let matchesRating = true;
       if (ratingFilter !== 'ALL') {
