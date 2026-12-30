@@ -514,6 +514,8 @@ export function PlayerDetail({
     if (player.futgal_stats) setFgStats(player.futgal_stats);
   }, [player.futgal_synced_at, player.futgal_stats]);
   const futgalSeasonOutdated = !!fgStats && fgStats.season < currentFootballSeason();
+  // Vincular/modificar enlaces externos queda reservado; el resto solo ve los datos importados.
+  const canManageExternalLinks = userRole === 'SUPERADMIN';
 
   // Hoja de resumen e informe: totales de la temporada más reciente. Si Futgal tiene esa temporada
   // (o una más nueva que la trayectoria), sus datos oficiales mandan; los minutos siguen viniendo de la trayectoria.
@@ -1429,6 +1431,7 @@ export function PlayerDetail({
   };
 
   const runLaPreferenteSync = async () => {
+    if (!canManageExternalLinks) return;
     setLpSyncing(true);
     setLpMessage(null);
     try {
@@ -1468,6 +1471,7 @@ export function PlayerDetail({
   };
 
   const runFutgalSync = async () => {
+    if (!canManageExternalLinks) return;
     setFgSyncing(true);
     setFgMessage(null);
     try {
@@ -2074,14 +2078,15 @@ export function PlayerDetail({
                       </div>
 
                       {/* TRAYECTORIA TABLE (Image 2 style) */}
-                      <div className="bg-slate-900/40 border border-slate-800/80 rounded-[2.5rem] p-8 shadow-xl backdrop-blur-sm overflow-hidden min-h-[300px]">
-                        <div className="mb-8 flex items-start justify-between gap-3">
+                      <div className="bg-slate-900/40 border border-slate-800/80 rounded-[2rem] sm:rounded-[2.5rem] p-4 sm:p-8 shadow-xl backdrop-blur-sm overflow-hidden min-h-[300px]">
+                        <div className="mb-6 sm:mb-8 flex flex-wrap items-start justify-between gap-3">
                            <div className="space-y-2">
                              <h3 className="text-[11px] font-black text-white uppercase tracking-[0.3em] bg-slate-950/80 px-6 py-2.5 rounded-full italic border border-slate-800">TRAYECTORIA</h3>
                              <p className="pl-1 text-[10px] uppercase tracking-[0.22em] text-slate-500">Haz clic en una fila para editarla</p>
                            </div>
                            <button onClick={() => openCareerModal()} className="flex items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-[9px] font-black uppercase text-slate-950 hover:bg-emerald-400"><Plus size={14} /> Añadir temporada</button>
                         </div>
+                        {canManageExternalLinks && (<>
                         <div className="mb-6 rounded-2xl border border-slate-800 bg-slate-950/50 p-4 space-y-2">
                           <p className="text-[9px] font-black uppercase tracking-[0.22em] text-slate-500">La Preferente · actualización automática semanal (lunes)</p>
                           <div className="flex flex-col gap-2 sm:flex-row">
@@ -2143,7 +2148,50 @@ export function PlayerDetail({
                           )}
                           {fgMessage && <p className={cn('text-[10px] font-bold', fgMessage.ok ? 'text-emerald-400' : 'text-rose-400')}>{fgMessage.text}</p>}
                         </div>
-                        <div className="overflow-x-auto no-scrollbar">
+                        </>)}
+                        <div className="sm:hidden space-y-3">
+                          {careerEntries.length > 0 ? careerEntries.map((t, i) => {
+                            const shown = careerTeamDisplay(t.team, t.club_name_snapshot || careerClubs.find(club => club.id === t.club_id)?.name || '');
+                            const available = careerStatAvailability({ ...t, minutes_played: t.minutes_played ?? t.minutes ?? 0 });
+                            const stats = [
+                              { label: 'PJ', value: t.matches_played ?? 0, color: 'text-white' },
+                              { label: 'MIN', value: available.minutes ? (t.minutes_played ?? t.minutes ?? 0).toLocaleString('es-ES') : 'N/A', color: available.minutes ? 'text-white' : 'text-slate-600' },
+                              { label: 'GOL', value: available.goals ? t.goals : 'N/A', color: available.goals ? 'text-emerald-400' : 'text-slate-600' },
+                              { label: 'TA', value: t.yellow_cards ?? 0, color: 'text-amber-500' },
+                              { label: 'TR', value: t.red_cards ?? 0, color: 'text-red-500' },
+                            ];
+                            return (
+                              <div key={t.id || i} onClick={() => openCareerModal(t)} className="rounded-2xl border border-slate-800 bg-slate-950/50 p-4 cursor-pointer active:bg-slate-800/30">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-[10px] font-black tracking-widest text-emerald-500">{t.season}</p>
+                                    <p className="mt-1 text-sm font-black text-white break-words">
+                                      {shown.club || '—'}
+                                      {shown.letter && <span className="ml-1.5 rounded bg-slate-800 px-1.5 text-[10px] text-emerald-400">{shown.letter}</span>}
+                                    </p>
+                                    {shown.team && <p className="text-[11px] text-slate-500 break-words">{shown.team}</p>}
+                                    <p className="mt-1 text-xs font-bold text-slate-300 break-words">{t.category}{t.competition ? <span className="font-medium text-slate-500"> · {t.competition}</span> : null}</p>
+                                  </div>
+                                  <div className="flex shrink-0 gap-1">
+                                    <button onClick={(e) => { e.stopPropagation(); openCareerModal(t); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-800 hover:text-emerald-400" title="Editar"><Edit3 size={14} /></button>
+                                    <button onClick={(e) => { e.stopPropagation(); deleteCareerEntry(t); }} className="rounded-lg p-2 text-slate-500 hover:bg-rose-500/10 hover:text-rose-400" title="Eliminar"><Trash2 size={14} /></button>
+                                  </div>
+                                </div>
+                                <div className="mt-3 grid grid-cols-5 gap-1 rounded-xl bg-slate-900/60 py-2 text-center">
+                                  {stats.map(stat => (
+                                    <div key={stat.label}>
+                                      <p className="text-[8px] font-black tracking-widest text-slate-500">{stat.label}</p>
+                                      <p className={cn('text-sm font-black', stat.color)}>{stat.value}</p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          }) : (
+                            <p className="py-12 text-center text-slate-600 italic tracking-widest uppercase text-[9px] font-black">Sin historial registrado</p>
+                          )}
+                        </div>
+                        <div className="hidden sm:block overflow-x-auto no-scrollbar">
                            <table className="w-full table-fixed text-[10px] font-bold text-slate-400">
                              <colgroup>
                                <col className="w-[72px]" />
