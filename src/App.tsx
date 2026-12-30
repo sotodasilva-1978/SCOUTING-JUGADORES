@@ -1752,6 +1752,9 @@ export default function App() {
         viewAsClubId={effectiveClubId}
         onChangeViewAsClub={id => { if (confirmLeavingAnalysis()) setViewAsClubId(id); }}
         onLogout={handleLogout}
+        linkedPlayersCount={linkedPlayersCount}
+        externalSync={externalSync}
+        onSyncExternal={handleSyncAllExternal}
       />
       
       <main className="flex-1 min-w-0 flex flex-col lg:h-screen bg-dot-pattern">

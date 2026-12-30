@@ -492,7 +492,12 @@ export function PlayerDetail({
   }, [player.id]);
   // La sincronización automática semanal (App) puede actualizar la fecha mientras se ve la ficha.
   useEffect(() => {
-    if (player.lapreferente_synced_at) setLpSyncedAt(player.lapreferente_synced_at);
+    if (!player.lapreferente_synced_at) return;
+    setLpSyncedAt(player.lapreferente_synced_at);
+    let cancelled = false;
+    supabase.from('player_career_entries').select('*').eq('player_id', player.id).order('season', { ascending: false })
+      .then(({ data, error }) => { if (!cancelled && !error && data) setCareerEntries(data.map(mapCareerRow)); });
+    return () => { cancelled = true; };
   }, [player.lapreferente_synced_at]);
 
   const [fgUrl, setFgUrl] = useState(player.futgal_url || '');

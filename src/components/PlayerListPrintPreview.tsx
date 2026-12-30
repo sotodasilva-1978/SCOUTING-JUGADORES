@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, RotateCcw, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Printer, RotateCcw, X } from 'lucide-react';
 import type { Client, Player } from '../types';
 import { cn, formatRating, getSportName, getStatusLabel, POSITION_ORDER, sortCategories, sortPositions } from '../lib/utils';
 import { getPlayerCategory, getPlayerCategoryLabel } from '../lib/playerCategory';
@@ -112,6 +112,7 @@ export function PlayerListPrintPreview({ players, ownClubNames, initialFilters, 
   const [title, setTitle] = useState('Listado de jugadores observados');
   const [groupBy, setGroupBy] = useState<GroupKey>('none');
   const [orientation, setOrientation] = useState<Orientation>('portrait');
+  const [showFilters, setShowFilters] = useState(false);
   const [columns, setColumns] = useState<Record<ColumnKey, boolean>>({
     age: true, club: true, category: true, position: true, status: true, rating: true, potential: false,
   });
@@ -229,13 +230,18 @@ export function PlayerListPrintPreview({ players, ownClubNames, initialFilters, 
 
   return createPortal(
     <div className="player-list-print fixed inset-0 z-[200] overflow-auto bg-slate-950/95" role="dialog" aria-modal="true" aria-label="Vista previa de impresión del listado">
-      <div className="plp-toolbar sticky top-0 z-10 border-b border-slate-800 bg-slate-900 px-4 py-3 space-y-3">
+      <div className="plp-toolbar sticky top-0 z-10 max-h-[70vh] overflow-y-auto md:max-h-none md:overflow-visible border-b border-slate-800 bg-slate-900 px-4 py-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm font-black text-slate-100 uppercase tracking-widest flex items-center gap-2">
             <Printer size={16} className="text-emerald-500" /> Vista previa de impresión
             <span className="text-emerald-400 tabular-nums">· {rows.length} jugadores</span>
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => setShowFilters(prev => !prev)} aria-expanded={showFilters}
+              className="md:hidden flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 text-emerald-400 hover:text-emerald-300 text-[10px] font-black uppercase tracking-widest">
+              {showFilters ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              {showFilters ? 'Ocultar filtros' : 'Mostrar filtros'}
+            </button>
             <button type="button" onClick={() => setFilters(DEFAULT_FILTERS)}
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 text-slate-300 hover:text-white text-[10px] font-black uppercase tracking-widest">
               <RotateCcw size={14} /> Limpiar filtros
@@ -251,6 +257,8 @@ export function PlayerListPrintPreview({ players, ownClubNames, initialFilters, 
           </div>
         </div>
 
+        {/* En móvil los filtros se pliegan para poder ver la hoja; en portátil siempre visibles. */}
+        <div className={cn('space-y-3', !showFilters && 'hidden md:block')}>
         <div className="grid grid-cols-2 md:grid-cols-5 xl:grid-cols-9 gap-2">
           <label className={labelClass}>
             <span className={captionClass}>Tipo</span>
@@ -336,6 +344,7 @@ export function PlayerListPrintPreview({ players, ownClubNames, initialFilters, 
               {c.label}
             </label>
           ))}
+        </div>
         </div>
       </div>
 

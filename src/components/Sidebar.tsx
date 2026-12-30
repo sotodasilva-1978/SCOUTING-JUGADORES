@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Users, ClipboardList, Shield, Settings, LogOut, ChevronRight, Trophy, Crosshair, Building2, KeyRound, LayoutTemplate } from 'lucide-react';
+import { LayoutDashboard, Users, ClipboardList, Shield, Settings, LogOut, ChevronRight, Trophy, Crosshair, Building2, KeyRound, LayoutTemplate, RotateCw } from 'lucide-react';
 import { motion } from 'motion/react';
 import { cn, getRoleLabel } from '../lib/utils';
 import type { Profile, Client } from '../types';
@@ -48,6 +48,10 @@ interface SidebarProps {
   viewAsClubId?: string | null;
   onChangeViewAsClub?: (clubId: string) => void;
   onLogout: () => void;
+  // Actualización general de estadísticas externas (La Preferente + Futgal).
+  linkedPlayersCount?: number;
+  externalSync?: { running: boolean; done: number; total: number; message: string };
+  onSyncExternal?: () => void;
 }
 
 function BrandMark({ size = 44, logoUrl }: { size?: number; logoUrl?: string | null }) {
@@ -62,10 +66,16 @@ function BrandMark({ size = 44, logoUrl }: { size?: number; logoUrl?: string | n
   );
 }
 
-export const Sidebar = React.memo(function Sidebar({ activeTab, setActiveTab, role, userProfile, client, allClients, viewAsClubId, onChangeViewAsClub, onLogout }: SidebarProps) {
+export const Sidebar = React.memo(function Sidebar({ activeTab, setActiveTab, role, userProfile, client, allClients, viewAsClubId, onChangeViewAsClub, onLogout, linkedPlayersCount = 0, externalSync, onSyncExternal }: SidebarProps) {
   const [isCollapsed, setIsCollapsed] = React.useState(false);
   const [showChangePassword, setShowChangePassword] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+  const syncRunning = !!externalSync?.running;
+  const showSync = !!onSyncExternal;
+  const syncLabel = syncRunning ? `Actualizando ${externalSync!.done}/${externalSync!.total}` : 'Actualizar todos';
+  const syncTitle = linkedPlayersCount > 0
+    ? `Actualiza La Preferente y Futgal de los ${linkedPlayersCount} jugadores con enlace`
+    : 'Ningún jugador tiene enlace de La Preferente o Futgal todavía';
 
   // Drag-to-scroll state
   const isDragging = React.useRef(false);
@@ -168,6 +178,35 @@ export const Sidebar = React.memo(function Sidebar({ activeTab, setActiveTab, ro
         </nav>
 
         <div className="p-4 border-t border-slate-800/80">
+          {showSync && (
+            <div className="mb-3">
+              <button
+                onClick={onSyncExternal}
+                disabled={syncRunning || linkedPlayersCount === 0}
+                title={syncTitle}
+                className={cn(
+                  "w-full flex items-center gap-3 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2.5 text-sky-300 transition-all hover:bg-sky-500/20 hover:text-sky-200 disabled:cursor-not-allowed disabled:opacity-60",
+                  isCollapsed && "justify-center px-0"
+                )}
+              >
+                <RotateCw className={cn("w-5 h-5 flex-shrink-0", syncRunning && "animate-spin")} />
+                {!isCollapsed && (
+                  <span className="text-left leading-tight">
+                    <span className="block text-[11px] font-black uppercase tracking-widest">{syncLabel}</span>
+                    {!syncRunning && <span className="block text-[9px] font-bold text-sky-400/70">La Preferente · Futgal · {linkedPlayersCount} jug.</span>}
+                  </span>
+                )}
+              </button>
+              {!isCollapsed && syncRunning && externalSync!.total > 0 && (
+                <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-800">
+                  <div className="h-full bg-sky-400 transition-all" style={{ width: `${Math.round((externalSync!.done / externalSync!.total) * 100)}%` }} />
+                </div>
+              )}
+              {!isCollapsed && !syncRunning && externalSync?.message && (
+                <p className="mt-2 px-1 text-[9px] font-bold leading-snug text-sky-400">{externalSync.message}</p>
+              )}
+            </div>
+          )}
           {!isCollapsed && userProfile && (
             <div className="mb-3 px-2 py-2 rounded-xl bg-slate-900/60 border border-slate-800">
               <p className="text-xs font-bold text-slate-200 truncate">{userProfile.full_name}</p>
@@ -241,6 +280,22 @@ export const Sidebar = React.memo(function Sidebar({ activeTab, setActiveTab, ro
               </button>
             );
           })}
+
+          {/* Botón actualizar todos (La Preferente + Futgal) */}
+          {showSync && (
+            <button
+              onClick={onSyncExternal}
+              disabled={syncRunning || linkedPlayersCount === 0}
+              title={syncTitle}
+              className="flex flex-col items-center justify-center gap-1 py-2.5 px-3 rounded-2xl flex-shrink-0 text-sky-400 hover:bg-sky-500/10 transition-all active:scale-95 disabled:opacity-50"
+              style={{ minWidth: 68 }}
+            >
+              <RotateCw size={18} strokeWidth={2} className={cn(syncRunning && "animate-spin")} />
+              <span className="text-[9px] font-black uppercase tracking-wider leading-none">
+                {syncRunning ? `${externalSync!.done}/${externalSync!.total}` : 'Actualizar'}
+              </span>
+            </button>
+          )}
 
           {/* Botón Contraseña */}
           <button
