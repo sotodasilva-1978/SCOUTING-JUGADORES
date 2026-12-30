@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Profile } from '../types';
+import { playerPhotoPath, storageReference } from './storageRefs';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -44,21 +45,26 @@ export const supabase = isSupabaseConfigured
 
 // ─── Player Photo Upload ────────────────────────────────────────────────────
 // Comprime la imagen a JPEG ≤80 KB / 400 px y la sube al bucket player-photos,
-// en una carpeta propia por club (bucket privado — enlace firmado, no público).
-// Devuelve un enlace firmado de larga duración o null en caso de error.
-const SIGNED_URL_EXPIRY_SECONDS = 60 * 60 * 24 * 365 * 10; // 10 años
+// Devuelve una referencia estable. StorageImage descarga con la sesión y RLS.
 
 export const uploadPlayerPhoto = async (
   playerId: string,
   file: File,
   onProgress?: (phase: 'compressing' | 'uploading' | 'done' | 'error', detail?: string) => void,
-  ownerClubId?: string | null
+  ownerClubId?: string | null,
+  existingSource?: string | null
 ): Promise<string | null> => {
   if (!isSupabaseConfigured) {
     console.warn('Supabase no está configurado. La foto no se puede subir.');
     onProgress?.('error', 'Supabase no configurado');
     return null;
   }
+  if (!ownerClubId) {
+    console.error('No se puede subir una foto sin cliente propietario.');
+    onProgress?.('error', 'El jugador no tiene un cliente propietario.');
+    return null;
+  }
+  const fileName = playerPhotoPath(playerId, ownerClubId, existingSource, supabaseUrl);
 
   // ── 1. Comprimir a JPEG (universalmente soportado) ───────────────────────
   onProgress?.('compressing');
@@ -79,15 +85,12 @@ export const uploadPlayerPhoto = async (
 
   // ── 2. Subir al bucket, en la carpeta del club ───────────────────────────
   onProgress?.('uploading');
-  const folder = ownerClubId || 'sin-club';
-  const fileName = `${folder}/${playerId}.jpg`;
-
   const { error } = await supabase.storage
     .from('player-photos')
     .upload(fileName, compressed, {
       upsert: true,
       contentType: 'image/jpeg',
-      cacheControl: '3600',
+      cacheControl: '0',
     });
 
   if (error) {
@@ -97,22 +100,8 @@ export const uploadPlayerPhoto = async (
     return null;
   }
 
-  // ── 3. Obtener enlace firmado (el bucket es privado) ─────────────────────
-  const { data, error: signError } = await supabase.storage
-    .from('player-photos')
-    .createSignedUrl(fileName, SIGNED_URL_EXPIRY_SECONDS);
-
-  if (signError || !data) {
-    const msg = signError?.message || 'No se pudo generar el enlace de la foto';
-    console.error('Error generando enlace firmado:', msg);
-    onProgress?.('error', msg);
-    return null;
-  }
-
-  // Cache-buster para forzar recarga del avatar tras actualizar
-  const signedUrl = `${data.signedUrl}&t=${Date.now()}`;
   onProgress?.('done');
-  return signedUrl;
+  return storageReference('player-photos', fileName, crypto.randomUUID());
 };
 
 // ─── Auth Helpers ────────────────────────────────────────────────────────────
@@ -122,9 +111,8 @@ export const signIn = (email: string, password: string) =>
 
 export const signOut = () => supabase.auth.signOut();
 
-export const getOrCreateProfile = async (
-  userId: string,
-  email: string
+export const getProfile = async (
+  userId: string
 ): Promise<Profile | null> => {
   try {
     const { data: existing, error: fetchError } = await supabase
@@ -133,30 +121,10 @@ export const getOrCreateProfile = async (
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (existing) return existing as Profile;
-    if (fetchError && fetchError.code !== 'PGRST116') {
-      console.warn('Advertencia consultando perfil:', fetchError.message);
-    }
-
-    const { data: created, error: insertError } = await supabase
-      .from('profiles')
-      .insert([{
-        user_id: userId,
-        full_name: email.split('@')[0],
-        email,
-        role: 'SCOUT',
-        active: true,
-      }])
-      .select()
-      .maybeSingle();
-
-    if (insertError) {
-      console.error('Error al crear perfil por defecto:', insertError.message);
-    }
-
-    return created as Profile | null;
+    if (fetchError) throw fetchError;
+    return existing as Profile | null;
   } catch (err) {
-    console.error('Error inesperado en getOrCreateProfile:', err);
-    return null;
+    console.error('Error al consultar el perfil:', err);
+    throw err;
   }
 };

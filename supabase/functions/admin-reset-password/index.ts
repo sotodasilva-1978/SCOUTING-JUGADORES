@@ -49,11 +49,11 @@ Deno.serve(async (req: Request) => {
 
     const { data: callerProfile, error: profileErr } = await callerClient
       .from('profiles')
-      .select('role')
+      .select('role, active')
       .eq('user_id', user.id)
       .single();
 
-    if (profileErr || !callerProfile || callerProfile.role !== 'SUPERADMIN') {
+    if (profileErr || !callerProfile || callerProfile.active !== true || callerProfile.role !== 'SUPERADMIN') {
       throw new Error('Solo un Super Administrador puede resetear contraseñas.');
     }
 

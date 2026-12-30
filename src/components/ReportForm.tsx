@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Player, Match, Report, CustomRating } from '../types';
-import { cn, appendDictatedListItem } from '../lib/utils';
+import { cn, appendDictatedListItem, getLateralityLabel } from '../lib/utils';
 import { format } from 'date-fns';
 
 // ── GK Radar: 10-vertex chart combining two 5-attr GK categories ─────────────
@@ -386,7 +386,7 @@ export function ReportForm({
     rating_mental: initialReport?.rating_mental || selectedPlayer?.rating_mental || 0,
     custom_ratings: (initialReport?.custom_ratings || selectedPlayer?.custom_ratings || []) as CustomRating[],
     // Personal Details (Ficha)
-    lateralidad: selectedPlayer?.lateralidad || '',
+    lateralidad: getLateralityLabel(selectedPlayer?.lateralidad).toUpperCase(),
     approximate_height: selectedPlayer?.approximate_height || '',
     weight_kg: selectedPlayer?.weight_kg || '',
     short_name: selectedPlayer?.short_name || '',

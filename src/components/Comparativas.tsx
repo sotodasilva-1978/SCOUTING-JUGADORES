@@ -7,6 +7,7 @@ import { useState, useMemo, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Swords, BarChart2, ChevronDown, X, Printer } from 'lucide-react';
 import { Player } from '../types';
+import { StorageImage } from './StorageImage';
 import { calculateCategory, cn, sortCategories } from '../lib/utils';
 
 // ── Áreas de comparación ────────────────────────────────────────────────────
@@ -549,7 +550,7 @@ function PlayerDropdown({
         {selected ? (
           <>
             {selected.avatar_url ? (
-              <img src={selected.avatar_url} className="w-8 h-8 rounded-lg object-cover object-[center_20%] flex-shrink-0" />
+              <StorageImage src={selected.avatar_url} className="w-8 h-8 rounded-lg object-cover object-[center_20%] flex-shrink-0" />
             ) : (
               <div className="w-8 h-8 rounded-lg flex items-center justify-center font-black text-sm italic flex-shrink-0"
                 style={{ background: `${color}22`, color }}>
@@ -615,7 +616,7 @@ function PlayerDropdown({
                     )}
                   >
                     {p.avatar_url ? (
-                      <img src={p.avatar_url} className="w-7 h-7 rounded-lg object-cover object-[center_20%] flex-shrink-0" />
+                      <StorageImage src={p.avatar_url} className="w-7 h-7 rounded-lg object-cover object-[center_20%] flex-shrink-0" />
                     ) : (
                       <div className="w-7 h-7 rounded-lg flex items-center justify-center font-black text-xs italic flex-shrink-0"
                         style={{ background: `${color}22`, color }}>
@@ -662,7 +663,7 @@ function VSPlayerCard({ player, color, side }: { player: Player | null; color: s
     )}
       style={{ borderColor: `${color}30`, background: `${color}08` }}>
       {player.avatar_url ? (
-        <img src={player.avatar_url}
+        <StorageImage src={player.avatar_url}
           className="w-16 h-16 rounded-xl object-cover object-[center_20%] border-2 flex-shrink-0"
           style={{ borderColor: `${color}50` }}
         />
@@ -915,7 +916,7 @@ function ComparePrintArticle({ playerA, playerB, printType, isGK }: ComparePrint
         <div className="cpdf-vs-player cpdf-vs-player-a">
           <div className="cpdf-vs-photo" style={{ borderColor: '#60a5fa' }}>
             {playerA.avatar_url
-              ? <img src={playerA.avatar_url} alt={nameA} />
+              ? <StorageImage src={playerA.avatar_url} alt={nameA} />
               : <span style={{ color: '#60a5fa', fontWeight: 900, fontSize: '18pt', fontStyle: 'italic' }}>{playerA.full_name[0]}</span>
             }
           </div>
@@ -950,7 +951,7 @@ function ComparePrintArticle({ playerA, playerB, printType, isGK }: ComparePrint
           </div>
           <div className="cpdf-vs-photo" style={{ borderColor: '#fb7185' }}>
             {playerB.avatar_url
-              ? <img src={playerB.avatar_url} alt={nameB} />
+              ? <StorageImage src={playerB.avatar_url} alt={nameB} />
               : <span style={{ color: '#fb7185', fontWeight: 900, fontSize: '18pt', fontStyle: 'italic' }}>{playerB.full_name[0]}</span>
             }
           </div>

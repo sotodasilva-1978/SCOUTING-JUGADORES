@@ -1,4 +1,4 @@
-import { useState, useMemo, lazy, Suspense, useRef } from 'react';
+import { useState, useMemo, lazy, Suspense, useRef, useCallback } from 'react';
 import type { CSSProperties } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { LoginPage } from './components/LoginPage';
@@ -21,8 +21,11 @@ const PlatformAdmin = lazy(() => import('./components/PlatformAdmin').then(m => 
 const Comparativas = lazy(() => import('./components/Comparativas').then(m => ({ default: m.Comparativas })));
 const MyBestTeam = lazy(() => import('./components/MyBestTeam').then(m => ({ default: m.MyBestTeam })));
 import { Player, Match, Report, Video, HistoryLog, Profile, UserRole, Client } from './types';
-import { supabase, signOut, getOrCreateProfile } from './lib/supabase';
+import { supabase, signOut, getProfile } from './lib/supabase';
 import { findOrCreateClub } from './lib/clubs';
+import { catalogClubNames } from './lib/clubNames';
+import { getOwnClubNames, type PlayerOwnership } from './lib/ownPlayers';
+import type { PlayerListViewState } from './components/PlayerList';
 import { getTrainerCategories } from './lib/trainerCategories';
 import { fetchVisibleClubNames } from './lib/clubVisibility';
 import { recordActivity, recordFirstPlayerOpen } from './lib/activity';
@@ -34,6 +37,13 @@ import {
   mapRatingWeightsToClubModel,
 } from './lib/clubModel';
 import { useEffect } from 'react';
+import type { MatchFormData } from './components/NewMatchModal';
+import type { MatchAnalysis } from './lib/matchAnalysis';
+import { saveMatchAnalysis } from './lib/saveMatchAnalysis';
+import { isLaPreferenteSyncDue } from './lib/lapreferente';
+import { syncDueLaPreferentePlayers } from './lib/lapreferenteSync';
+import { isFutgalSyncDue } from './lib/futgal';
+import { syncDueFutgalPlayers } from './lib/futgalSync';
 
 const isValidUUID = (str: string) => {
   if (!str) return false;
@@ -76,6 +86,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const tabHistory = useRef<string[]>([]);
+  const unsavedMatchAnalysis = useRef(false);
+  const handleAnalysisDirtyChange = useCallback((dirty: boolean) => { unsavedMatchAnalysis.current = dirty; }, []);
   const [selectedPlayer, setSelectedPlayer] = useState<Player | null>(null);
   const [selectedPlayerTab, setSelectedPlayerTab] = useState('resumen');
   const [selectedMatch, setSelectedMatch] = useState<Match | null>(null);
@@ -84,9 +96,16 @@ export default function App() {
   const [playerClubFilter, setPlayerClubFilter] = useState<string | undefined>(undefined);
   const [playerStatusFilter, setPlayerStatusFilter] = useState<string | undefined>(undefined);
   const [playerCategoryFilter, setPlayerCategoryFilter] = useState<string | undefined>(undefined);
+  const [playerOwnershipFilter, setPlayerOwnershipFilter] = useState<PlayerOwnership | undefined>(undefined);
+  // Keeps the player list filters/sort/page while navigating to a player and back.
+  const playerListStateRef = useRef<PlayerListViewState | undefined>(undefined);
+  const handlePlayerListStateChange = useCallback((state: PlayerListViewState) => {
+    playerListStateRef.current = state;
+  }, []);
   const [editingPlayer, setEditingPlayer] = useState<Player | null>(null);
   const [editingReport, setEditingReport] = useState<Report | null>(null);
   const [isNewMatchOpen, setIsNewMatchOpen] = useState(false);
+  const [editingMatch, setEditingMatch] = useState<Match | null>(null);
   const [isLinkPlayerOpen, setIsLinkPlayerOpen] = useState(false);
   const [reportToCreate, setReportToCreate] = useState<{playerId?: string, matchId?: string, mode?: 'RAPID' | 'COMPLETE'} | null>(null);
 
@@ -96,6 +115,8 @@ export default function App() {
   const [client, setClient] = useState<Client | null>(null);
   const [allClients, setAllClients] = useState<Client[]>([]);
   const [authLoading, setAuthLoading] = useState(true);
+  const [profileError, setProfileError] = useState('');
+  const dataRequest = useRef(0);
   const [, setLoading] = useState(true);
   const [dbConnected, setDbConnected] = useState<boolean | null>(null);
   const [clubsCatalogNames, setClubsCatalogNames] = useState<string[]>([]);
@@ -103,13 +124,22 @@ export default function App() {
   const userRole = (userProfile?.role ?? 'SCOUT') as UserRole;
   const userId = userProfile?.user_id ?? '';
 
+  const confirmLeavingAnalysis = () => {
+    if (!unsavedMatchAnalysis.current) return true;
+    if (!window.confirm('Hay cambios sin guardar en Analista. ¿Salir y descartarlos?')) return false;
+    unsavedMatchAnalysis.current = false;
+    return true;
+  };
+
   const navigateToTab = (tab: string) => {
     if (tab === activeTab) return;
+    if (!confirmLeavingAnalysis()) return;
     tabHistory.current.push(activeTab);
     setActiveTab(tab);
   };
 
   const goBack = () => {
+    if (!confirmLeavingAnalysis()) return;
     const previousTab = tabHistory.current.pop();
     if (!previousTab) return;
     if (activeTab === 'player_detail') setSelectedPlayer(null);
@@ -124,6 +154,8 @@ export default function App() {
   // Permiso de impresión: individual por usuario (gestionable en Usuarios y Roles),
   // no depende del rol. ADMIN/SUPERADMIN siempre pueden, para no bloquearse a sí mismos.
   const canPrint = userRole === 'ADMIN' || userRole === 'SUPERADMIN' || !!userProfile?.can_print;
+  // Solo el SUPERADMIN concede este permiso, a usuarios concretos de cualquier rol.
+  const canViewInsertionAuthor = userRole === 'SUPERADMIN' || !!userProfile?.can_view_insertion_author;
 
   // El SUPERADMIN puede "ver como" cualquier club desde el selector del sidebar.
   // El resto de roles siempre ven el club de su propio perfil.
@@ -174,8 +206,23 @@ export default function App() {
       if (session?.user?.email) {
         setSessionUser({ id: session.user.id, email: session.user.email });
       } else {
+        dataRequest.current += 1;
         setSessionUser(null);
         setUserProfile(null);
+        setPlayers([]);
+        setMatches([]);
+        setReports([]);
+        setVideos([]);
+        setSelectedPlayer(null);
+        setSelectedMatch(null);
+        setEditingPlayer(null);
+        setEditingReport(null);
+        setReportToCreate(null);
+        setIsQuickAddOpen(false);
+        setIsNewMatchOpen(false);
+        setEditingMatch(null);
+        setIsLinkPlayerOpen(false);
+        setClient(null);
         setViewAsClubId(null);
         setAuthLoading(false);
         setLoading(false);
@@ -194,13 +241,17 @@ export default function App() {
     if (!sessionUser) return;
     let isCurrent = true;
 
-    getOrCreateProfile(sessionUser.id, sessionUser.email)
+    setUserProfile(null);
+    setProfileError('');
+    getProfile(sessionUser.id)
       .then((profile) => {
         if (!isCurrent) return;
         setUserProfile(profile);
+        if (!profile) setProfileError('Tu cuenta no tiene un perfil asignado. Contacta con el administrador.');
       })
       .catch((error) => {
         console.error('Error al cargar perfil de usuario:', error);
+        if (isCurrent) setProfileError('No se pudo comprobar tu acceso. Vuelve a iniciar sesión.');
       })
       .finally(() => {
         if (isCurrent) {
@@ -220,7 +271,15 @@ export default function App() {
     const refreshProfile = async () => {
       const { data, error } = await supabase.from('profiles').select('*')
         .eq('user_id', sessionUser.id).maybeSingle();
-      if (isCurrent && !error) setUserProfile(data as Profile | null);
+      if (!isCurrent) return;
+      if (error) {
+        console.error('No se pudo verificar el acceso al recuperar el foco:', error);
+        setUserProfile(null);
+        setProfileError('No se pudo verificar tu acceso. Vuelve a iniciar sesión.');
+      } else {
+        setUserProfile(data as Profile | null);
+        setProfileError(data ? '' : 'Tu cuenta ya no tiene un perfil asignado.');
+      }
     };
     window.addEventListener('focus', refreshProfile);
     return () => {
@@ -230,34 +289,62 @@ export default function App() {
   }, [sessionUser?.id]);
 
   useEffect(() => {
-    if (!userProfile || !effectiveClubId) return;
-    bootstrapAndFetch(effectiveClubId);
-  }, [userProfile?.user_id, effectiveClubId]);
+    const request = ++dataRequest.current;
+    setPlayers([]);
+    setMatches([]);
+    setReports([]);
+    setVideos([]);
+    setSelectedPlayer(null);
+    setSelectedMatch(null);
+    setEditingPlayer(null);
+    setEditingReport(null);
+    setReportToCreate(null);
+    setIsQuickAddOpen(false);
+    setIsNewMatchOpen(false);
+    setEditingMatch(null);
+    setIsLinkPlayerOpen(false);
+    if (!userProfile?.active || !effectiveClubId) return;
+    void bootstrapAndFetch(effectiveClubId, request);
+    return () => { dataRequest.current += 1; };
+  }, [userProfile?.user_id, userProfile?.active, userProfile?.role, userProfile?.category_ids?.join(','), effectiveClubId]);
 
   // Catálogo GLOBAL de clubes/equipos (tabla `clubs`, compartida por toda la
   // plataforma), para que los desplegables de selección de equipo (p.ej. al
   // crear un partido) muestren TODOS los clubes existentes y no solo los que
   // ya tienen jugadores seguidos por este club/entrenador.
-    useEffect(() => {
-    if (!effectiveClubId) { setClient(null); return; }
+  useEffect(() => {
+    let cancelled = false;
+    setClient(null);
+    if (!effectiveClubId || !userProfile?.active) return;
     supabase
       .from('clients')
       .select('*')
       .eq('id', effectiveClubId)
       .maybeSingle()
-      .then(({ data }) => setClient(data as Client | null));
-  }, [effectiveClubId]);
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) console.error('No se pudo cargar el cliente:', error);
+        else setClient(data as Client | null);
+      });
+    return () => { cancelled = true; };
+  }, [effectiveClubId, userProfile?.user_id, userProfile?.active]);
 
   useEffect(() => {
-    if (!userProfile) return;
+    let cancelled = false;
+    setClubsCatalogNames([]);
+    if (!userProfile?.active) return;
     fetchVisibleClubNames(effectiveClubId)
       .then((names) => {
-        setClubsCatalogNames(names.filter(Boolean));
+        if (!cancelled) setClubsCatalogNames(names.filter(Boolean));
       })
       .catch((error) => {
         console.error('Error al cargar catÃ¡logo visible de clubes:', error);
+        if (!cancelled && (isNewMatchOpen || isQuickAddOpen)) {
+          alert('No se pudo cargar el catálogo de clubes. Cierra el formulario y vuelve a abrirlo antes de seleccionar un equipo.');
+        }
       });
-  }, [userProfile?.user_id, effectiveClubId]);
+    return () => { cancelled = true; };
+  }, [userProfile?.user_id, userProfile?.active, effectiveClubId, isNewMatchOpen, isQuickAddOpen]);
 
   // Copia de seguridad automática (Plataforma → Copias de seguridad): solo el
   // SUPERADMIN, y solo si la activó en este navegador.
@@ -283,6 +370,8 @@ export default function App() {
   }, [userRole]);
 
   const handleLogout = async () => {
+    if (!confirmLeavingAnalysis()) return;
+    dataRequest.current += 1;
     await signOut();
     setSessionUser(null);
     setUserProfile(null);
@@ -295,12 +384,7 @@ export default function App() {
     setActiveTab('dashboard');
   };
 
-  // Clubes/equipos disponibles para desplegables de selección: unión del
-  // catálogo global de clubes (tabla `clubs`) con los nombres ya usados por
-  // jugadores (por si algún club_name no coincide exactamente con el catálogo).
-  const allClubNames = useMemo(() => (
-    Array.from(new Set(clubsCatalogNames)).sort() as string[]
-  ), [clubsCatalogNames]);
+  const allClubNames = useMemo(() => catalogClubNames(clubsCatalogNames), [clubsCatalogNames]);
 
   // Jugadores filtrados según rol
   const scopedPlayers = useMemo(() => {
@@ -367,7 +451,7 @@ export default function App() {
     return sameDayReports.find(report => isMinimalReport(report) || !report.match_id || !incoming.match_id) || null;
   };
 
-  const bootstrapAndFetch = async (forClubId?: string | null) => {
+  const bootstrapAndFetch = async (forClubId: string, request: number) => {
     setLoading(true);
     try {
       // Check if Supabase is configured
@@ -391,23 +475,15 @@ export default function App() {
 
       const [
         { error: healthError },
-        { data: newClub },
-        { data: teams },
         { data: playersData, error: playersError },
-        { data: matchesData },
+        { data: matchesData, error: matchesError },
       ] = await Promise.all([
         // Check if players table exists and is accessible
         supabase.from('players').select('id').limit(1),
-        // Ensure a club exists (upsert prevents duplicates even with StrictMode double-invoke)
-        supabase.from('clubs')
-          .upsert([{ name: 'U.D. SANTA MARIÑA', current_season: '2026/2027' }], { onConflict: 'name' })
-          .select('id')
-          .single(),
-        // Ensure a team exists
-        supabase.from('teams').select('id').limit(1),
         playersQuery,
         matchesQuery,
       ]);
+      if (request !== dataRequest.current) return;
 
       if (healthError) {
         console.error('Table access error:', healthError);
@@ -417,22 +493,15 @@ export default function App() {
         setDbConnected(true);
       }
 
-      const clubId = newClub?.id ?? null;
-
-      // No bloquea el arranque: solo garantiza que exista un equipo por defecto.
-      if (!teams || teams.length === 0) {
-        supabase.from('teams').insert([
-          { name: 'Primer Equipo', club_name: 'U.D. SANTA MARIÑA', category_id: 'cat-all', season: '2026/2027' }
-        ]).select().single();
-      }
-
       let resolvedClubModelWeights = DEFAULT_CLUB_MODEL_WEIGHTS;
-      if (clubId) {
-        const { data: ratingWeightsRow } = await supabase
+      {
+        const { data: ratingWeightsRow, error: weightsError } = await supabase
           .from('rating_weights')
           .select('*')
-          .eq('club_id', clubId)
+          .eq('club_id', forClubId)
           .maybeSingle();
+        if (weightsError) throw weightsError;
+        if (request !== dataRequest.current) return;
         resolvedClubModelWeights = mapRatingWeightsToClubModel(ratingWeightsRow);
         setClubModelWeights(resolvedClubModelWeights);
       }
@@ -441,6 +510,7 @@ export default function App() {
         console.error('Fetch players error:', playersError);
         throw playersError;
       }
+      if (matchesError) throw matchesError;
 
       if (playersData) {
         // Recalcular siempre la edad en cliente para no depender del valor guardado en BD
@@ -463,12 +533,16 @@ export default function App() {
       let videosQuery = supabase.from('videos').select('*').order('created_at', { ascending: false });
       if (forClubId) videosQuery = videosQuery.in('player_id', idsForQuery);
 
-      const [{ data: reportsData }, { data: videosData }] = await Promise.all([reportsQuery, videosQuery]);
+      const [{ data: reportsData, error: reportsError }, { data: videosData, error: videosError }] = await Promise.all([reportsQuery, videosQuery]);
+      if (request !== dataRequest.current) return;
+      if (reportsError) throw reportsError;
+      if (videosError) throw videosError;
       setReports(reportsData && reportsData.length > 0 ? (reportsData as Report[]) : []);
       setVideos(videosData && videosData.length > 0 ? (videosData as Video[]) : []);
 
     } catch (err) {
       console.error('Bootstrap error:', err);
+      if (request === dataRequest.current) alert('No se pudieron cargar los datos del cliente. Comprueba tu sesión y los permisos de Supabase.');
     } finally {
       setLoading(false);
     }
@@ -493,6 +567,21 @@ export default function App() {
   };
 
   const applyCurrentClubModel = (player: Player) => applyClubModelToPlayer(player, clubModelWeights);
+  const ownClubNames = useMemo(() => getOwnClubNames(client), [client?.name]);
+
+  const navigateToPlayersFromDashboard = (statusFilter?: string, ownership?: PlayerOwnership) => {
+    setPlayerStatusFilter(statusFilter);
+    setPlayerOwnershipFilter(ownership);
+    setPlayerClubFilter(undefined);
+    setPlayerCategoryFilter(undefined);
+    playerListStateRef.current = undefined;
+    navigateToTab('players');
+  };
+
+  const handlePlayersImported = (clientId: string, imported: Player[]) => {
+    if (clientId !== effectiveClubId) return;
+    setPlayers(prev => [...imported.map(applyCurrentClubModel), ...prev]);
+  };
 
   const handleClubModelWeightsSaved = (nextWeights: ClubModelWeights) => {
     setClubModelWeights(nextWeights);
@@ -550,19 +639,19 @@ export default function App() {
 
     if (!isValidUUID(cleaned.id)) delete cleaned.id;
     
-    // Fix foreign keys — resolve club_id by name (buscar-o-crear) si el UUID no
-    // existe en la tabla clubs, evitando violaciones de FK. Los clubes son un
-    // catálogo GLOBAL compartido por todos los clientes: NUNCA se debe crear
-    // un club nuevo si ya existe (aunque lo haya dado de alta otro cliente).
+    // Resolver siempre el equipo elegido: un UUID anterior puede seguir siendo
+    // valido aunque el scout haya cambiado el nombre del club.
     const resolveClubByName = async () => {
-      delete cleaned.club_id;
+      cleaned.club_id = null;
       const clubName = (cleaned.club_name || '').trim();
       if (!clubName) return;
       const club = await findOrCreateClub(clubName);
-      if (club) cleaned.club_id = club.id;
+      if (!club) throw new Error('No se pudo relacionar el jugador con el club seleccionado.');
+      cleaned.club_id = club.id;
+      cleaned.club_name = club.name;
     };
 
-    if (!isValidUUID(cleaned.club_id)) {
+    if (cleaned.club_name !== undefined || !isValidUUID(cleaned.club_id)) {
       await resolveClubByName();
     } else {
       // UUID válido en formato pero puede no existir en la tabla
@@ -574,7 +663,8 @@ export default function App() {
     }
     
     if (cleaned.current_team_id && !isValidUUID(cleaned.current_team_id)) {
-      const { data: teams } = await supabase.from('teams').select('id').limit(1);
+      const { data: teams, error } = await supabase.from('teams').select('id').eq('owner_club_id', effectiveClubId).limit(1);
+      if (error) throw error;
       if (teams && teams[0]) cleaned.current_team_id = teams[0].id;
       else delete cleaned.current_team_id;
     }
@@ -709,21 +799,19 @@ export default function App() {
         updated_at: new Date().toISOString()
       });
 
-      const updatedPlayers = players.map(p => p.id === editingPlayer.id ? updatedPlayer : p);
-      setPlayers(updatedPlayers);
-      if (selectedPlayer?.id === editingPlayer.id) {
-        setSelectedPlayer(updatedPlayer);
-      }
-      setEditingPlayer(null);
-
-      // Supabase Update
       try {
         const cleaned = await preparePlayerForDB(updatedPlayer);
-        const { error } = await supabase.from('players').update(cleaned).eq('id', updatedPlayer.id);
-        if (error) console.error('Supabase update error:', error);
-        else void recordActivity({ clientId: updatedPlayer.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_updated', entityType: 'jugador', entityId: updatedPlayer.id, entityLabel: updatedPlayer.full_name });
+        const { data, error } = await supabase.from('players').update(cleaned).eq('id', updatedPlayer.id).select().single();
+        if (error) throw error;
+        const savedPlayer = applyCurrentClubModel(data as Player);
+        setPlayers(prev => prev.map(p => p.id === savedPlayer.id ? savedPlayer : p));
+        if (selectedPlayer?.id === savedPlayer.id) setSelectedPlayer(savedPlayer);
+        setEditingPlayer(null);
+        void recordActivity({ clientId: savedPlayer.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_updated', entityType: 'jugador', entityId: savedPlayer.id, entityLabel: savedPlayer.full_name });
       } catch (err) {
         console.error('Supabase update failed:', err);
+        alert('No se pudo guardar el jugador: ' + (err instanceof Error ? err.message : String(err)));
+        return;
       }
 
     } else {
@@ -775,8 +863,6 @@ export default function App() {
         (newPlayer as any).id = fallbackId;
       }
       
-      setPlayers([newPlayer, ...players]);
-      
       // Supabase Insert
       try {
         const cleaned = await preparePlayerForDB(newPlayer);
@@ -785,17 +871,16 @@ export default function App() {
           delete cleaned.id;
         }
 
-        const { data, error } = await supabase.from('players').insert([cleaned]).select();
+        const { data, error } = await supabase.from('players').insert([cleaned]).select().single();
         
-        if (error) {
-          console.error('Supabase player insert error:', error);
-          alert('Error al guardar en la base de datos: ' + error.message);
-        } else if (data && data[0]) {
-          setPlayers(prev => [applyCurrentClubModel(data[0] as Player), ...prev.filter(p => p.id !== newPlayer.id)]);
-          void recordActivity({ clientId: data[0].owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_created', entityType: 'jugador', entityId: data[0].id, entityLabel: data[0].full_name });
-        }
+        if (error) throw error;
+        newPlayer.id = data.id;
+        setPlayers(prev => [applyCurrentClubModel(data as Player), ...prev]);
+        void recordActivity({ clientId: data.owner_club_id || effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'player_created', entityType: 'jugador', entityId: data.id, entityLabel: data.full_name });
       } catch (err) {
         console.error('Supabase insert failed:', err);
+        alert('No se pudo guardar el jugador: ' + (err instanceof Error ? err.message : String(err)));
+        return;
       }
 
       if (newPlayerData.matchId) {
@@ -838,6 +923,67 @@ export default function App() {
     setIsQuickAddOpen(true);
   };
 
+  const handlePlayerPatched = (playerId: string, patch: Partial<Player>) => {
+    setPlayers(prev => prev.map(p => p.id === playerId ? { ...p, ...patch } : p));
+    setSelectedPlayer(prev => prev?.id === playerId ? { ...prev, ...patch } : prev);
+  };
+
+  // Actualización semanal desde La Preferente: al abrir la app, los jugadores
+  // vinculados que no se hayan actualizado desde el último lunes.
+  const laPreferenteAutoSyncFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!effectiveClubId || laPreferenteAutoSyncFor.current === effectiveClubId) return;
+    if (!players.some(p => p.lapreferente_url && isLaPreferenteSyncDue(p.lapreferente_synced_at))) return;
+    laPreferenteAutoSyncFor.current = effectiveClubId;
+    void syncDueLaPreferentePlayers(players, result =>
+      handlePlayerPatched(result.playerId, { lapreferente_synced_at: result.syncedAt }),
+    ).then(({ failed }) => {
+      if (failed.length > 0) console.warn('La Preferente: no se pudieron actualizar algunos jugadores', failed);
+    });
+  }, [players, effectiveClubId]);
+
+  // Igual con las estadísticas oficiales de Futgal (temporada en curso).
+  const futgalAutoSyncFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!effectiveClubId || futgalAutoSyncFor.current === effectiveClubId) return;
+    if (!players.some(p => p.futgal_url && isFutgalSyncDue(p.futgal_synced_at))) return;
+    futgalAutoSyncFor.current = effectiveClubId;
+    void syncDueFutgalPlayers(players, result =>
+      handlePlayerPatched(result.playerId, { futgal_synced_at: result.syncedAt, futgal_stats: result.stats }),
+    ).then(({ failed }) => {
+      if (failed.length > 0) console.warn('Futgal: no se pudieron actualizar algunos jugadores', failed);
+    });
+  }, [players, effectiveClubId]);
+
+  // Botón «Actualizar todos»: La Preferente + Futgal de todos los jugadores vinculados, aunque ya se hayan actualizado esta semana.
+  const [externalSync, setExternalSync] = useState<{ running: boolean; done: number; total: number; message: string }>({ running: false, done: 0, total: 0, message: '' });
+  const linkedPlayersCount = useMemo(() => players.filter(p => p.lapreferente_url || p.futgal_url).length, [players]);
+  const handleSyncAllExternal = async () => {
+    if (externalSync.running) return;
+    laPreferenteAutoSyncFor.current = effectiveClubId;
+    futgalAutoSyncFor.current = effectiveClubId;
+    const total = players.filter(p => p.lapreferente_url).length + players.filter(p => p.futgal_url).length;
+    let done = 0;
+    const tick = () => setExternalSync(prev => ({ ...prev, done: ++done }));
+    setExternalSync({ running: true, done: 0, total, message: '' });
+    const lp = await syncDueLaPreferentePlayers(players, result => {
+      handlePlayerPatched(result.playerId, { lapreferente_synced_at: result.syncedAt });
+      tick();
+    }, { force: true });
+    const fg = await syncDueFutgalPlayers(players, result => {
+      handlePlayerPatched(result.playerId, { futgal_synced_at: result.syncedAt, futgal_stats: result.stats });
+      tick();
+    }, { force: true });
+    const failed = [...lp.failed, ...fg.failed];
+    if (failed.length > 0) console.warn('Actualización de La Preferente / Futgal con errores', { laPreferente: lp.failed, futgal: fg.failed });
+    setExternalSync({
+      running: false,
+      done,
+      total,
+      message: `Actualizados: ${lp.synced.length} de La Preferente y ${fg.synced.length} de Futgal${failed.length > 0 ? ` · ${failed.length} con error (revisa su enlace)` : ''}.`,
+    });
+  };
+
   const handleUpdatePlayer = async (updatedPlayer: Player) => {
     if (userRole === 'ENTREN' && !getTrainerCategories(userProfile).includes(calculateCategory(updatedPlayer.birth_year, updatedPlayer.birth_date))) {
       alert('Solo puedes guardar jugadores de las categorías que te ha asignado el administrador.');
@@ -873,6 +1019,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Supabase update exception:', err);
+      alert('No se pudo guardar el jugador: ' + (err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -922,7 +1069,22 @@ export default function App() {
     await supabase.from('matches').update({ observed_players_ids: updatedIds }).eq('id', selectedMatch.id);
   };
 
-  const handleSaveMatch = async (matchData: any) => {
+  const handleSaveMatchAnalysis = async (matchId: string, analysis: MatchAnalysis) => {
+    const updated = await saveMatchAnalysis(supabase, matchId, analysis);
+    setMatches(previous => previous.map(match => match.id === matchId ? updated : match));
+    setSelectedMatch(previous => previous?.id === matchId ? updated : previous);
+  };
+
+  const handleSaveMatch = async (matchData: MatchFormData) => {
+    if (editingMatch) {
+      const { data, error } = await supabase.from('matches')
+        .update(matchData).eq('id', editingMatch.id).select().single();
+      if (error) throw new Error('No se pudo actualizar el partido: ' + error.message);
+      const updated = data as Match;
+      setMatches(prev => prev.map(match => match.id === updated.id ? updated : match));
+      setSelectedMatch(prev => prev?.id === updated.id ? updated : prev);
+      return;
+    }
     const newMatch: Match = {
       id: crypto.randomUUID(),
       owner_club_id: effectiveClubId,
@@ -936,14 +1098,29 @@ export default function App() {
       created_at: new Date().toISOString(),
     };
 
-    const { data: inserted, error } = await supabase.from('matches').insert([newMatch]).select();
-    if (error) {
-      console.error('Error guardando partido:', error);
-      alert('Error al guardar el partido: ' + error.message);
-      return;
-    }
-    setMatches(prev => [inserted?.[0] ?? newMatch, ...prev]);
-    if (inserted?.[0]) void recordActivity({ clientId: effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'match_created', entityType: 'partido', entityId: inserted[0].id, entityLabel: `${newMatch.home_team} - ${newMatch.away_team}` });
+    const { data: inserted, error } = await supabase.from('matches').insert([newMatch]).select().single();
+    if (error) throw new Error('No se pudo guardar el partido: ' + error.message);
+    setMatches(prev => [inserted as Match, ...prev]);
+    void recordActivity({ clientId: effectiveClubId, actorId: userId, actorName: userProfile?.full_name || userProfile?.email || 'Usuario', eventType: 'match_created', entityType: 'partido', entityId: inserted.id, entityLabel: `${newMatch.home_team} - ${newMatch.away_team}` });
+  };
+
+  const handleDeleteMatch = async (match: Match) => {
+    const { error: reportsError } = await supabase.from('reports')
+      .update({ match_id: null }).eq('match_id', match.id);
+    if (reportsError) throw new Error('No se pudo borrar el partido: ' + reportsError.message);
+    setReports(prev => prev.map(report => report.match_id === match.id ? { ...report, match_id: undefined } : report));
+
+    const { error: videosError } = await supabase.from('videos')
+      .update({ match_id: null }).eq('match_id', match.id);
+    if (videosError) throw new Error('El partido no se ha borrado. Los informes se han conservado y desvinculado, pero no se pudieron desvincular los vídeos: ' + videosError.message);
+    setVideos(prev => prev.map(video => video.match_id === match.id ? { ...video, match_id: undefined } : video));
+
+    const { error } = await supabase.from('matches').delete().eq('id', match.id).select('id').single();
+    if (error) throw new Error('El partido no se ha borrado. Los informes y vídeos se han conservado y desvinculado. Puedes reintentar el borrado: ' + error.message);
+    setMatches(prev => prev.filter(item => item.id !== match.id));
+    setSelectedMatch(null);
+    tabHistory.current = tabHistory.current.filter(tab => tab !== 'match_detail');
+    setActiveTab('matches');
   };
 
   const handleMergeReports = async (reportIds: string[]) => {
@@ -1358,6 +1535,7 @@ export default function App() {
         userRole={userRole}
         userId={userId}
         canPrint={canPrint}
+        canViewInsertionAuthor={canViewInsertionAuthor}
         onBack={goBack}
         onDelete={() => handleDeletePlayer(selectedPlayer.id)}
         onEdit={() => handleEditPlayer(selectedPlayer)}
@@ -1366,6 +1544,7 @@ export default function App() {
         onAddVideo={(v) => handleAddVideo({ ...v, player_id: selectedPlayer.id })}
         onDeleteVideo={handleDeleteVideo}
         onUpdatePlayer={handleUpdatePlayer}
+        onPlayerPatched={patch => handlePlayerPatched(selectedPlayer.id, patch)}
         onAddFieldNote={(text, score) => handleAddFieldNote(selectedPlayer.id, text, score)}
         onUpdateFieldNote={handleUpdateFieldNote}
         onDeleteFieldNote={handleDeleteFieldNote}
@@ -1379,6 +1558,11 @@ export default function App() {
         reports={matchDetailProps.reports}
         videos={matchDetailProps.videos}
         onBack={goBack}
+        onEdit={() => { setEditingMatch(selectedMatch); setIsNewMatchOpen(true); }}
+        onDelete={() => handleDeleteMatch(selectedMatch)}
+        onSaveAnalysis={analysis => handleSaveMatchAnalysis(selectedMatch.id, analysis)}
+        onAnalysisDirtyChange={handleAnalysisDirtyChange}
+        canPrint={canPrint}
         onAddPlayer={() => setIsQuickAddOpen(true)}
         onLinkPlayer={() => setIsLinkPlayerOpen(true)}
         onUnlinkPlayer={handleUnlinkPlayerFromMatch}
@@ -1393,10 +1577,13 @@ export default function App() {
         <ClubDetail
           clubName={selectedClub}
           ownerClubId={effectiveClubId}
+          canDelete={userRole === 'SUPERADMIN'}
           onViewPlayers={(clubName, category) => {
             setPlayerClubFilter(clubName);
             setPlayerCategoryFilter(category);
             setPlayerStatusFilter(undefined);
+            setPlayerOwnershipFilter(undefined);
+            playerListStateRef.current = undefined;
             navigateToTab('players');
           }}
           onBack={goBack}
@@ -1427,27 +1614,32 @@ export default function App() {
           onSelectPlayer={handleSelectPlayer}
           onSelectMatch={handleSelectMatch}
           onTabChange={navigateToTab}
-          onNavigatePlayers={(statusFilter) => {
-            setPlayerStatusFilter(statusFilter);
-            setPlayerClubFilter(undefined);
-            setPlayerCategoryFilter(undefined);
-            navigateToTab('players');
-          }}
+          onNavigatePlayers={navigateToPlayersFromDashboard}
           players={scopedPlayers}
           matches={matches}
           reports={scopedReports}
           videos={scopedVideos}
           client={client}
+          ownClubNames={ownClubNames}
         />;
       case 'players':
         return <PlayerList
-          key={`${playerClubFilter ?? 'all'}-${playerStatusFilter ?? 'all'}-${playerCategoryFilter ?? 'all'}`}
+          key={`${playerClubFilter ?? 'all'}-${playerStatusFilter ?? 'all'}-${playerCategoryFilter ?? 'all'}-${playerOwnershipFilter ?? 'all'}`}
           players={scopedPlayers}
           onSelectPlayer={handleSelectPlayer}
           onNewPlayer={() => setIsQuickAddOpen(true)}
           initialClubFilter={playerClubFilter}
           initialStatusFilter={playerStatusFilter}
           initialCategoryFilter={playerCategoryFilter}
+          initialOwnershipFilter={playerOwnershipFilter}
+          savedState={playerListStateRef.current}
+          onStateChange={handlePlayerListStateChange}
+          ownClubNames={ownClubNames}
+          canPrint={canPrint}
+          client={client}
+          linkedPlayersCount={linkedPlayersCount}
+          externalSync={externalSync}
+          onSyncExternal={handleSyncAllExternal}
         />;
       case 'teams':
         return (
@@ -1461,6 +1653,8 @@ export default function App() {
               setPlayerClubFilter(clubName);
               setPlayerCategoryFilter(undefined);
               setPlayerStatusFilter(undefined);
+              setPlayerOwnershipFilter(undefined);
+              playerListStateRef.current = undefined;
               navigateToTab('players');
             }}
           />
@@ -1498,29 +1692,28 @@ export default function App() {
         />;
       case 'platform':
         return userRole === 'SUPERADMIN' ? (
-          <PlatformAdmin onViewClub={(id) => { setViewAsClubId(id); navigateToTab('settings'); }} />
+          <PlatformAdmin
+            onViewClub={(id) => { setViewAsClubId(id); navigateToTab('settings'); }}
+            onPlayersImported={handlePlayersImported}
+          />
         ) : null;
       default:
         return <Dashboard
           onSelectPlayer={handleSelectPlayer}
           onSelectMatch={handleSelectMatch}
           onTabChange={navigateToTab}
-          onNavigatePlayers={(statusFilter) => {
-            setPlayerStatusFilter(statusFilter);
-            setPlayerClubFilter(undefined);
-            setPlayerCategoryFilter(undefined);
-            navigateToTab('players');
-          }}
+          onNavigatePlayers={navigateToPlayersFromDashboard}
           players={scopedPlayers}
           matches={matches}
           reports={scopedReports}
           videos={scopedVideos}
           client={client}
+          ownClubNames={ownClubNames}
         />;
     }
   };
 
-  if (authLoading) {
+  if (authLoading || (userProfile && userProfile.user_id !== sessionUser?.id)) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center">
         <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
@@ -1528,6 +1721,12 @@ export default function App() {
     );
   }
 
+  if (profileError || (userProfile && !userProfile.active)) {
+    return <div className="min-h-screen bg-slate-950 flex flex-col gap-4 items-center justify-center text-slate-200 p-6">
+      <p>{profileError || 'Tu acceso está desactivado. Contacta con el administrador.'}</p>
+      <button onClick={handleLogout} className="text-emerald-400">Cerrar sesión</button>
+    </div>;
+  }
   if (!userProfile) {
     return <LoginPage />;
   }
@@ -1539,11 +1738,11 @@ export default function App() {
   } as CSSProperties;
 
   return (
-    <div className="min-h-screen bg-slate-950 flex text-slate-200 selection:bg-emerald-500/30" style={clubCssVars}>
+    <div key={`${userId}:${effectiveClubId}:${userRole}:${userProfile.category_ids?.join(',')}`} className="min-h-screen bg-slate-950 flex text-slate-200 selection:bg-emerald-500/30" style={clubCssVars}>
       <Sidebar
         activeTab={activeTab}
         setActiveTab={(tab) => {
-          if (tab === 'players') { setPlayerClubFilter(undefined); setPlayerStatusFilter(undefined); setPlayerCategoryFilter(undefined); }
+          if (tab === 'players') { setPlayerClubFilter(undefined); setPlayerStatusFilter(undefined); setPlayerCategoryFilter(undefined); setPlayerOwnershipFilter(undefined); playerListStateRef.current = undefined; }
           navigateToTab(tab);
         }}
         role={userRole}
@@ -1551,7 +1750,7 @@ export default function App() {
         client={client}
         allClients={allClients}
         viewAsClubId={effectiveClubId}
-        onChangeViewAsClub={setViewAsClubId}
+        onChangeViewAsClub={id => { if (confirmLeavingAnalysis()) setViewAsClubId(id); }}
         onLogout={handleLogout}
       />
       
@@ -1575,7 +1774,7 @@ export default function App() {
                   {userRole === 'SUPERADMIN' && allClients && allClients.length > 0 ? (
                     <select
                       value={effectiveClubId ?? ''}
-                      onChange={(e) => setViewAsClubId(e.target.value)}
+                      onChange={(e) => { if (confirmLeavingAnalysis()) setViewAsClubId(e.target.value); }}
                       className="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-black text-slate-200 outline-none focus:border-emerald-500/60 min-w-0 max-w-[160px] truncate"
                     >
                       {allClients.map(c => (
@@ -1661,9 +1860,10 @@ export default function App() {
         {isNewMatchOpen && (
           <NewMatchModal
             isOpen={isNewMatchOpen}
-            onClose={() => setIsNewMatchOpen(false)}
+            onClose={() => { setIsNewMatchOpen(false); setEditingMatch(null); }}
             onSave={handleSaveMatch}
             clubs={allClubNames}
+            match={editingMatch || undefined}
           />
         )}
       </Suspense>

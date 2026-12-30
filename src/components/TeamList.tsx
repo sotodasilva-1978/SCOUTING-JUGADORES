@@ -1,10 +1,9 @@
 import { useState, FormEvent, useEffect, memo } from 'react';
 import { Plus, Shield, Users, Trophy, Trash2, X, Loader2 } from 'lucide-react';
-import { MOCK_TEAMS } from '../mockData';
 import { motion, AnimatePresence } from 'motion/react';
 import { supabase } from '../lib/supabase';
 
-export const TeamList = memo(function TeamList() {
+export const TeamList = memo(function TeamList({ ownerClubId }: { ownerClubId: string }) {
   const [teams, setTeams] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isAdding, setIsAdding] = useState(false);
@@ -12,7 +11,7 @@ export const TeamList = memo(function TeamList() {
 
   useEffect(() => {
     fetchTeams();
-  }, []);
+  }, [ownerClubId]);
 
   const fetchTeams = async () => {
     setLoading(true);
@@ -20,14 +19,15 @@ export const TeamList = memo(function TeamList() {
       const { data, error } = await supabase
         .from('teams')
         .select('*')
+        .eq('owner_club_id', ownerClubId)
         .order('created_at', { ascending: false });
 
       if (error) throw error;
       setTeams(data || []);
     } catch (err) {
       console.error('Error fetching teams:', err);
-      // Fallback
-      if (teams.length === 0) setTeams(MOCK_TEAMS);
+      setTeams([]);
+      alert('No se pudieron cargar los equipos de este cliente.');
     } finally {
       setLoading(false);
     }
@@ -38,7 +38,7 @@ export const TeamList = memo(function TeamList() {
     try {
       const { data, error } = await supabase
         .from('teams')
-        .insert([newTeam])
+        .insert([{ ...newTeam, owner_club_id: ownerClubId }])
         .select();
 
       if (error) throw error;

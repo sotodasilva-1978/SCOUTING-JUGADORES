@@ -31,7 +31,7 @@ DECLARE
 BEGIN
   IF coalesce(auth.role(), '') <> 'service_role' AND NOT EXISTS (
     SELECT 1 FROM public.profiles
-    WHERE user_id = auth.uid() AND role = 'SUPERADMIN' AND coalesce(active, true)
+    WHERE user_id = auth.uid() AND role = 'SUPERADMIN' AND active IS TRUE
   ) THEN
     RAISE EXCEPTION 'Solo el SUPERADMIN puede restaurar copias de seguridad'
       USING ERRCODE = '42501';

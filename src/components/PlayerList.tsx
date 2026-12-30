@@ -1,9 +1,21 @@
-import { Search, Filter, Plus, Eye, FileText, ChevronLeft, ChevronRight, User, X, SlidersHorizontal } from 'lucide-react';
+import { Search, Filter, Plus, Eye, FileText, ChevronLeft, ChevronRight, User, X, SlidersHorizontal, Printer, RotateCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { cn, formatRating, getStatusColor, getStatusLabel, calculateCategory, sortCategories, sortPositions, POSITION_ORDER, getSportName } from '../lib/utils';
-import { memo, useMemo, useState, ReactNode } from 'react';
-import { Player } from '../types';
+import { cn, formatRating, getStatusColor, getStatusLabel, sortCategories, sortPositions, getSportName } from '../lib/utils';
+import { filterAndSortPlayers, PLAYER_SORT_OPTIONS, PLAYER_STATUS_OPTIONS, RATING_FILTER_OPTIONS, ratingFilterLabel } from '../lib/playerListFilter';
+import { PlayerListPrintPreview } from './PlayerListPrintPreview';
+import { PlayerListLandscape } from './PlayerListLandscape';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
+import { Client, Player } from '../types';
 import { normalizeClubName } from '../lib/clubs';
+import { getPlayerCategory, getPlayerCategoryLabel } from '../lib/playerCategory';
+import { isOwnPlayer, matchesOwnership, type PlayerOwnership } from '../lib/ownPlayers';
+import { StorageImage } from './StorageImage';
+
+const OWNERSHIP_OPTIONS: { value: PlayerOwnership; label: string }[] = [
+  { value: 'EXTERNAL', label: 'Externos' },
+  { value: 'OWN', label: 'Propios' },
+  { value: 'ALL', label: 'Todos' },
+];
 
 const CATEGORY_COLORS: Record<string, string> = {
   SENIOR: '#8b5cf6',
@@ -20,6 +32,18 @@ const CATEGORY_COLORS: Record<string, string> = {
   'SIN REGISTRO': '#475569',
 };
 
+export interface PlayerListViewState {
+  ownershipFilter: PlayerOwnership;
+  searchTerm: string;
+  statusFilter: string;
+  posFilter: string;
+  catFilter: string;
+  clubFilter: string;
+  ratingFilter: string;
+  sortConfig: { key: string, direction: 'asc' | 'desc' } | null;
+  currentPage: number;
+}
+
 export const PlayerList = memo(function PlayerList({
   players,
   onSelectPlayer,
@@ -27,6 +51,15 @@ export const PlayerList = memo(function PlayerList({
   initialClubFilter,
   initialStatusFilter,
   initialCategoryFilter,
+  initialOwnershipFilter,
+  savedState,
+  onStateChange,
+  ownClubNames = [],
+  canPrint = false,
+  client = null,
+  linkedPlayersCount = 0,
+  externalSync,
+  onSyncExternal,
 }: {
   players: Player[],
   onSelectPlayer: (player: Player, tab?: string) => void,
@@ -34,95 +67,95 @@ export const PlayerList = memo(function PlayerList({
   initialClubFilter?: string,
   initialStatusFilter?: string,
   initialCategoryFilter?: string,
+  initialOwnershipFilter?: PlayerOwnership,
+  savedState?: PlayerListViewState,
+  onStateChange?: (state: PlayerListViewState) => void,
+  ownClubNames?: string[],
+  canPrint?: boolean,
+  client?: Client | null,
+  linkedPlayersCount?: number,
+  externalSync?: { running: boolean; done: number; total: number; message: string },
+  onSyncExternal?: () => void,
 }) {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState(initialStatusFilter || 'ALL');
-  const [posFilter, setPosFilter] = useState('ALL');
-  const [catFilter, setCatFilter] = useState(initialCategoryFilter || 'ALL');
-  const [clubFilter, setClubFilter] = useState(initialClubFilter || 'ALL');
-  const [ratingFilter, setRatingFilter] = useState('ALL');
-  const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' } | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [landscapeOpen, setLandscapeOpen] = useState(false);
+  const closeLandscape = useCallback(() => setLandscapeOpen(false), []);
+  const [ownershipFilter, setOwnershipFilter] = useState<PlayerOwnership>(savedState?.ownershipFilter ?? (initialOwnershipFilter || (initialClubFilter ? 'ALL' : 'EXTERNAL')));
+  const [searchTerm, setSearchTerm] = useState(savedState?.searchTerm ?? '');
+  const [statusFilter, setStatusFilter] = useState(savedState?.statusFilter ?? (initialStatusFilter || 'ALL'));
+  const [posFilter, setPosFilter] = useState(savedState?.posFilter ?? 'ALL');
+  const [catFilter, setCatFilter] = useState(savedState?.catFilter ?? (initialCategoryFilter || 'ALL'));
+  const [clubFilter, setClubFilter] = useState(savedState?.clubFilter ?? (initialClubFilter || 'ALL'));
+  const [ratingFilter, setRatingFilter] = useState(savedState?.ratingFilter ?? 'ALL');
+  const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' } | null>(savedState?.sortConfig ?? null);
   const [activeHeaderMenu, setActiveHeaderMenu] = useState<string | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(savedState?.currentPage ?? 1);
   const itemsPerPage = 10;
+  const listTopRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onStateChange?.({ ownershipFilter, searchTerm, statusFilter, posFilter, catFilter, clubFilter, ratingFilter, sortConfig, currentPage });
+  }, [onStateChange, ownershipFilter, searchTerm, statusFilter, posFilter, catFilter, clubFilter, ratingFilter, sortConfig, currentPage]);
 
   // Extract unique values for filters
-  const positions = useMemo(() => sortPositions(['ALL', ...new Set(players.filter(Boolean).map(p => p.main_position))]), [players]);
-  const categories = useMemo(() => sortCategories(['ALL', ...new Set(players.filter(Boolean).map(p => calculateCategory(p.birth_year, p.birth_date)))]), [players]);
-  const clubs = useMemo(() => ['ALL', ...new Set(players.filter(Boolean).map(p => p.club_name).filter(Boolean) as string[])].sort(), [players]);
-  const statuses = useMemo(() => ['ALL', 'NEW', 'PRIORITY', 'TRACKING', 'DISCARDED', 'OBSERVED', 'INTERESTING', 'VERY_INTERESTING', 'CONTACTED', 'ON_TRIAL', 'SIGNED', 'NOT_AVAILABLE'], []);
+  // Filter options only offer values present in the active Todos/Propios/Externos tab.
+  const ownershipPlayers = useMemo(
+    () => players.filter(p => p && matchesOwnership(p, ownershipFilter, ownClubNames)),
+    [players, ownershipFilter, ownClubNames],
+  );
+  const positions = useMemo(() => sortPositions(['ALL', ...new Set(ownershipPlayers.map(p => p.main_position))]), [ownershipPlayers]);
+  const categories = useMemo(() => sortCategories(['ALL', ...new Set(ownershipPlayers.map(p => getPlayerCategory(p)))]), [ownershipPlayers]);
+  const clubs = useMemo(() => ['ALL', ...new Set(ownershipPlayers.map(p => p.club_name).filter(Boolean) as string[])].sort(), [ownershipPlayers]);
 
-  const STATUS_ALIASES: Record<string, string[]> = {
-    'PRIORITY':    ['PRIORITY', 'PRIORIDAD'],
-    'TRACKING':    ['TRACKING', 'EN_SEGUIMIENTO'],
-    'INTERESTING': ['INTERESTING', 'INTERESANTE', 'VERY_INTERESTING', 'MUY_INTERESANTE'],
-  };
-
-  const filteredPlayers = useMemo(() => {
-    const allowedStatuses = STATUS_ALIASES[statusFilter] ?? [statusFilter];
-    let result = players.filter(Boolean).filter(p => {
-      const pFullName = p.full_name || '';
-      const pClubName = p.club_name || '';
-      const pPosition = p.main_position || '';
-
-      const matchesSearch = pFullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                           pClubName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                           pPosition.toLowerCase().includes(searchTerm.toLowerCase());
-      const matchesStatus = statusFilter === 'ALL' || allowedStatuses.includes(p.status || '');
-      const matchesPos = posFilter === 'ALL' || p.main_position === posFilter;
-      const matchesCat = catFilter === 'ALL' || calculateCategory(p.birth_year, p.birth_date) === catFilter;
-      const matchesClub = clubFilter === 'ALL' || normalizeClubName(pClubName) === normalizeClubName(clubFilter);
-      
-      let matchesRating = true;
-      if (ratingFilter !== 'ALL') {
-        const rating = p.global_rating || 0;
-        if (ratingFilter === '4+') matchesRating = rating >= 4;
-        else if (ratingFilter === '3-4') matchesRating = rating >= 3 && rating < 4;
-        else if (ratingFilter === '3-') matchesRating = rating < 3;
-      }
-
-      return matchesSearch && matchesStatus && matchesPos && matchesCat && matchesRating && matchesClub;
-    });
-
-    if (sortConfig) {
-      result.sort((a, b) => {
-        let aValue: any = a[sortConfig.key as keyof Player];
-        let bValue: any = b[sortConfig.key as keyof Player];
-
-        // Custom handling for derived/nested fields
-        if (sortConfig.key === 'age') {
-          aValue = a.birth_year || 0;
-          bValue = b.birth_year || 0;
-        } else if (sortConfig.key === 'category') {
-          aValue = calculateCategory(a.birth_year, a.birth_date);
-          bValue = calculateCategory(b.birth_year, b.birth_date);
-        } else if (sortConfig.key === 'main_position') {
-          aValue = POSITION_ORDER[a.main_position] || 99;
-          bValue = POSITION_ORDER[b.main_position] || 99;
-        }
-
-        if (aValue === undefined || aValue === null) return 1;
-        if (bValue === undefined || bValue === null) return -1;
-
-        if (aValue < bValue) return sortConfig.direction === 'asc' ? -1 : 1;
-        if (aValue > bValue) return sortConfig.direction === 'asc' ? 1 : -1;
-        return 0;
-      });
+  const changeOwnership = (value: PlayerOwnership) => {
+    setOwnershipFilter(value);
+    setCurrentPage(1);
+    if (clubFilter !== 'ALL') {
+      const clubStillAvailable = players.some(p =>
+        p && matchesOwnership(p, value, ownClubNames) && normalizeClubName(p.club_name || '') === normalizeClubName(clubFilter));
+      if (!clubStillAvailable) setClubFilter('ALL');
     }
+  };
+  const statuses = PLAYER_STATUS_OPTIONS;
 
-    return result;
-  }, [players, searchTerm, statusFilter, posFilter, catFilter, ratingFilter, clubFilter, sortConfig]);
+  const filteredPlayers = useMemo(
+    () => filterAndSortPlayers(players, { ownershipFilter, searchTerm, statusFilter, posFilter, catFilter, clubFilter, ratingFilter, sortConfig }, ownClubNames),
+    [players, searchTerm, statusFilter, posFilter, catFilter, ratingFilter, clubFilter, sortConfig, ownershipFilter, ownClubNames],
+  );
+
+  const ownershipCounts = useMemo(() => {
+    const own = players.filter(p => p && isOwnPlayer(p, ownClubNames)).length;
+    return { ALL: players.filter(Boolean).length, OWN: own, EXTERNAL: players.filter(Boolean).length - own };
+  }, [players, ownClubNames]);
 
   const totalPages = Math.ceil(filteredPlayers.length / itemsPerPage);
+
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) setCurrentPage(totalPages);
+  }, [totalPages, currentPage]);
   
   const paginatedPlayers = useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
     return filteredPlayers.slice(startIndex, startIndex + itemsPerPage);
   }, [filteredPlayers, currentPage]);
 
+  const pageItems = useMemo<(number | 'gap')[]>(() => {
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const pages = [...new Set([1, totalPages, currentPage - 1, currentPage, currentPage + 1])]
+      .filter(p => p >= 1 && p <= totalPages)
+      .sort((a, b) => a - b);
+    const items: (number | 'gap')[] = [];
+    pages.forEach((p, i) => {
+      if (i > 0 && p - pages[i - 1] > 1) items.push('gap');
+      items.push(p);
+    });
+    return items;
+  }, [totalPages, currentPage]);
+
   const handlePageChange = (page: number) => {
     if (page >= 1 && page <= totalPages) {
       setCurrentPage(page);
+      listTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
@@ -230,22 +263,92 @@ export const PlayerList = memo(function PlayerList({
   );
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500">
+    <div ref={listTopRef} className="space-y-6 animate-in fade-in duration-500 pb-24 lg:pb-0 scroll-mt-28">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-black text-slate-100 tracking-tight">BASE DE DATOS</h1>
+          <h1 className="text-2xl font-black text-slate-100 tracking-tight">
+            {ownershipFilter === 'OWN' ? 'JUGADORES PROPIOS' : ownershipFilter === 'EXTERNAL' ? 'JUGADORES EXTERNOS' : 'BASE DE DATOS'}
+          </h1>
           <p className="text-xs font-bold text-slate-500 uppercase tracking-widest flex items-center gap-2">
-            <User size={12} className="text-emerald-500" /> {players.length} JUGADORES REGISTRADOS
+            <User size={12} className="text-emerald-500" /> {ownershipCounts[ownershipFilter]} JUGADORES REGISTRADOS
           </p>
+          {externalSync?.message && !externalSync.running && (
+            <p className="text-[10px] font-bold text-sky-400">{externalSync.message}</p>
+          )}
         </div>
-        <button 
-          onClick={onNewPlayer}
-          className="flex items-center gap-2 px-6 py-3 bg-emerald-600 rounded-xl text-slate-950 hover:bg-emerald-500 transition-all font-black shadow-lg shadow-emerald-600/20 active:scale-95 text-xs tracking-widest"
-        >
-          <Plus className="w-4 h-4" />
-          AÑADIR JUGADOR
-        </button>
+        <div className="flex p-1 bg-slate-950 border border-slate-800 rounded-xl self-start md:self-auto" role="tablist" aria-label="Tipo de jugador">
+          {OWNERSHIP_OPTIONS.map(opt => (
+            <button
+              key={opt.value}
+              type="button"
+              role="tab"
+              aria-selected={ownershipFilter === opt.value}
+              onClick={() => changeOwnership(opt.value)}
+              className={cn(
+                "px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all",
+                ownershipFilter === opt.value ? "bg-emerald-600 text-slate-950" : "text-slate-400 hover:text-slate-200"
+              )}
+            >
+              {opt.label} <span className="opacity-70 tabular-nums">{ownershipCounts[opt.value]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          {onSyncExternal && linkedPlayersCount > 0 && (
+            <button
+              type="button"
+              onClick={onSyncExternal}
+              disabled={externalSync?.running}
+              title={`Actualiza La Preferente y Futgal de los ${linkedPlayersCount} jugadores con enlace`}
+              className="flex items-center gap-2 px-5 py-3 bg-slate-950 border border-slate-800 rounded-xl text-slate-300 hover:text-sky-400 hover:border-sky-500/40 transition-all font-black active:scale-95 text-xs tracking-widest disabled:opacity-60"
+            >
+              <RotateCw className={cn('w-4 h-4', externalSync?.running && 'animate-spin')} />
+              {externalSync?.running ? `ACTUALIZANDO ${externalSync.done}/${externalSync.total}` : 'ACTUALIZAR TODOS'}
+            </button>
+          )}
+          {canPrint && (
+            <button
+              type="button"
+              onClick={() => setPrintOpen(true)}
+              className="flex items-center gap-2 px-5 py-3 bg-slate-950 border border-slate-800 rounded-xl text-slate-300 hover:text-emerald-400 hover:border-emerald-500/40 transition-all font-black active:scale-95 text-xs tracking-widest"
+            >
+              <Printer className="w-4 h-4" />
+              IMPRIMIR LISTADO
+            </button>
+          )}
+          <button 
+            onClick={onNewPlayer}
+            className="flex items-center gap-2 px-6 py-3 bg-emerald-600 rounded-xl text-slate-950 hover:bg-emerald-500 transition-all font-black shadow-lg shadow-emerald-600/20 active:scale-95 text-xs tracking-widest"
+          >
+            <Plus className="w-4 h-4" />
+            AÑADIR JUGADOR
+          </button>
+        </div>
       </div>
+
+      {canPrint && printOpen && (
+        <PlayerListPrintPreview
+          players={players}
+          ownClubNames={ownClubNames}
+          initialFilters={{ ownershipFilter, searchTerm, statusFilter, posFilter, catFilter, clubFilter, ratingFilter, sortConfig }}
+          client={client}
+          onClose={() => setPrintOpen(false)}
+        />
+      )}
+
+      {landscapeOpen && (
+        <PlayerListLandscape
+          players={filteredPlayers}
+          title={ownershipFilter === 'OWN' ? 'Jugadores propios' : ownershipFilter === 'EXTERNAL' ? 'Jugadores externos' : 'Base de datos'}
+          categoryColors={CATEGORY_COLORS}
+          searchTerm={searchTerm}
+          onSearchChange={(value) => { setSearchTerm(value); setCurrentPage(1); }}
+          sortConfig={sortConfig}
+          onSort={requestSort}
+          onSelectPlayer={(player) => { setLandscapeOpen(false); onSelectPlayer(player); }}
+          onClose={closeLandscape}
+        />
+      )}
 
       <div className="bg-slate-900/40 border border-slate-800/60 rounded-[2rem] p-6 backdrop-blur-sm shadow-2xl relative overflow-hidden">
         {/* Subtle background glow */}
@@ -280,6 +383,55 @@ export const PlayerList = memo(function PlayerList({
                 LIMPIAR TODOS LOS FILTROS
               </button>
             )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setLandscapeOpen(true)}
+            className="lg:hidden flex items-center justify-center gap-2 px-4 py-3 bg-emerald-600/10 border border-emerald-500/30 rounded-2xl text-emerald-400 text-[10px] font-black tracking-widest uppercase active:scale-[0.98] transition-all"
+          >
+            <RotateCw size={16} />
+            Girar a vista listado
+          </button>
+
+          <div className="lg:hidden grid grid-cols-2 gap-3">
+            {([
+              { label: 'Equipo', value: clubFilter, options: clubs, set: setClubFilter, render: (o: string) => o },
+              { label: 'Categoría', value: catFilter, options: categories, set: setCatFilter, render: (o: string) => o.toUpperCase() },
+              { label: 'Posición', value: posFilter, options: positions, set: setPosFilter, render: (o: string) => o.toUpperCase() },
+              { label: 'Estado', value: statusFilter, options: statuses, set: setStatusFilter, render: (o: string) => getStatusLabel(o) },
+              { label: 'Rating', value: ratingFilter, options: RATING_FILTER_OPTIONS, set: setRatingFilter, render: ratingFilterLabel },
+            ]).map(f => (
+              <label key={f.label} className="flex flex-col gap-1 min-w-0">
+                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">{f.label}</span>
+                <select
+                  value={f.value}
+                  onChange={(e) => { f.set(e.target.value); setCurrentPage(1); }}
+                  className={cn(
+                    "w-full bg-slate-950 border rounded-xl px-3 py-2.5 text-xs font-bold focus:outline-none focus:border-emerald-500",
+                    f.value !== 'ALL' ? "border-emerald-500/60 text-emerald-400" : "border-slate-800 text-slate-300"
+                  )}
+                >
+                  {f.options.filter(Boolean).map(o => (
+                    <option key={o} value={o}>{o === 'ALL' ? 'Todos' : f.render(o)}</option>
+                  ))}
+                </select>
+              </label>
+            ))}
+            <label className="flex flex-col gap-1 min-w-0">
+              <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Ordenar</span>
+              <select
+                value={sortConfig ? `${sortConfig.key}:${sortConfig.direction}` : ''}
+                onChange={(e) => {
+                  const [key, direction] = e.target.value.split(':');
+                  setSortConfig(key ? { key, direction: direction as 'asc' | 'desc' } : null);
+                  setCurrentPage(1);
+                }}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-300 focus:outline-none focus:border-emerald-500"
+              >
+                {PLAYER_SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
           </div>
         </div>
 
@@ -341,11 +493,11 @@ export const PlayerList = memo(function PlayerList({
                   sortKey="global_rating"
                   filterKey="rating"
                   filterValue={ratingFilter}
-                  options={['ALL', '4+', '3-4', '3-']}
+                  options={RATING_FILTER_OPTIONS}
                   setFilter={setRatingFilter}
                   renderOption={(opt) => (
                     <span className="uppercase">
-                      {opt === 'ALL' ? 'Todos' : opt === '4+' ? 'Excelente (4+)' : opt === '3-4' ? 'Bueno (3-4)' : 'A mejorar (<3)'}
+                      {ratingFilterLabel(opt)}
                     </span>
                   )}
                 />
@@ -363,7 +515,7 @@ export const PlayerList = memo(function PlayerList({
                     <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-8 bg-emerald-500 scale-y-0 group-hover:scale-y-100 transition-transform origin-center rounded-r-full" />
                     <div className="flex items-center gap-4">
                        <div className="w-12 h-12 rounded-2xl bg-slate-900 border-2 border-slate-700 flex items-center justify-center font-bold text-slate-400 overflow-hidden shadow-lg shadow-black/20 group-hover:border-emerald-500/50 group-hover:scale-105 transition-all">
-                         {player.avatar_url ? <img src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%]" /> : <User className="w-6 h-6 opacity-40" />}
+                         {player.avatar_url ? <StorageImage src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%]" /> : <User className="w-6 h-6 opacity-40" />}
                        </div>
                        <div>
                          <p className="font-black text-slate-100 group-hover:text-emerald-400 transition-colors tracking-tight">{getSportName(player.first_name, player.last_name, player.short_name)}</p>
@@ -379,7 +531,7 @@ export const PlayerList = memo(function PlayerList({
                     <p className="text-slate-300 font-bold tracking-tight text-sm">{player.club_name || 'Sin equipo'}</p>
                   </td>
                   <td className="py-5 px-4">
-                    <p className="text-[9px] uppercase font-black tracking-[0.1em]" style={{ color: CATEGORY_COLORS[calculateCategory(player.birth_year, player.birth_date)] || '#475569' }}>{calculateCategory(player.birth_year, player.birth_date)}</p>
+                    <p className="text-[9px] uppercase font-black tracking-[0.1em]" style={{ color: CATEGORY_COLORS[getPlayerCategory(player)] || '#475569' }}>{getPlayerCategoryLabel(player)}</p>
                   </td>
                   <td className="py-5 px-4">
                     <span className="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-[10px] font-black text-slate-400 group-hover:text-emerald-400 group-hover:border-emerald-500/20 transition-all shadow-sm">
@@ -447,12 +599,12 @@ export const PlayerList = memo(function PlayerList({
                 <div className="flex items-center justify-between relative">
                   <div className="flex items-center gap-4">
                     <div className="w-14 h-14 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center font-bold text-slate-400 shadow-inner group-active:border-emerald-500/50 transition-colors">
-                      {player.avatar_url ? <img src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%] rounded-2xl" /> : <User className="w-8 h-8 opacity-20" />}
+                      {player.avatar_url ? <StorageImage src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%] rounded-2xl" /> : <User className="w-8 h-8 opacity-20" />}
                     </div>
                     <div>
                       <h4 className="font-black text-slate-100 tracking-tight group-hover:text-emerald-400 transition-colors truncate max-w-[160px] sm:max-w-none">{getSportName(player.first_name, player.last_name, player.short_name)}</h4>
                       <p className="text-[10px] text-slate-500 font-black uppercase tracking-widest mt-1 truncate max-w-[160px] sm:max-w-none">
-                        {player.main_position} · <span style={{ color: CATEGORY_COLORS[calculateCategory(player.birth_year, player.birth_date)] || '#475569' }}>{calculateCategory(player.birth_year, player.birth_date)}</span> · {player.birth_year || 'N/R'} ({player.calculated_age}A)
+                        {player.main_position} · <span style={{ color: CATEGORY_COLORS[getPlayerCategory(player)] || '#475569' }}>{getPlayerCategoryLabel(player)}</span> · {player.birth_year || 'N/R'} ({player.calculated_age}A)
                       </p>
                     </div>
                   </div>
@@ -524,7 +676,7 @@ export const PlayerList = memo(function PlayerList({
           <p className="text-xs text-slate-500 font-black uppercase tracking-wider">
             Mostrando <span className="text-slate-300">{filteredPlayers.length > 0 ? (currentPage - 1) * itemsPerPage + 1 : 0}-{Math.min(currentPage * itemsPerPage, filteredPlayers.length)}</span> de <span className="text-emerald-500">{filteredPlayers.length}</span> talentos
           </p>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4">
             <button 
               onClick={() => handlePageChange(currentPage - 1)}
               disabled={currentPage === 1}
@@ -532,19 +684,21 @@ export const PlayerList = memo(function PlayerList({
             >
               <ChevronLeft size={20} />
             </button>
-            <div className="flex gap-2">
-              {Array.from({ length: totalPages }).map((_, i) => (
+            <div className="flex flex-wrap justify-center gap-2">
+              {pageItems.map((page, i) => page === 'gap' ? (
+                <span key={`gap-${i}`} className="w-6 h-9 flex items-center justify-center text-slate-600 font-black">…</span>
+              ) : (
                 <button 
-                  key={i + 1} 
-                  onClick={() => handlePageChange(i + 1)}
+                  key={page} 
+                  onClick={() => handlePageChange(page)}
                   className={cn(
                     "w-9 h-9 rounded-xl text-[10px] font-black transition-all border", 
-                    currentPage === i + 1 
+                    currentPage === page 
                       ? "bg-emerald-600 border-emerald-500 text-slate-950 shadow-lg shadow-emerald-600/20" 
                       : "bg-slate-950 border-slate-800 text-slate-500 hover:bg-slate-900 hover:text-slate-300"
                   )}
                 >
-                  {i + 1}
+                  {page}
                 </button>
               ))}
             </div>

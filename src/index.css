@@ -141,27 +141,252 @@
     transition: none !important;
   }
 
+  .player-pdf-preview-toolbar { display: none !important; }
+
+  /* Listado de jugadores: se imprime solo la hoja de la vista previa. */
+  body.printing-player-list {
+    background: #fff !important;
+    overflow: visible !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  body.printing-player-list > #root { display: none !important; }
+  body.printing-player-list .player-list-print {
+    position: static !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  body.printing-player-list .plp-toolbar { display: none !important; }
+  body.printing-player-list .plp-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    font-family: 'Aptos', 'Segoe UI', sans-serif;
+  }
+  body.printing-player-list .plp-table thead { display: table-header-group; }
+  body.printing-player-list .plp-table tr { break-inside: avoid; }
+  body.printing-player-list .plp-table .plp-group { break-after: avoid; }
+  body.printing-player-list .plp-kpis,
+  body.printing-player-list .plp-sheet > header { break-inside: avoid; }
+  /* Pie fijo: Chrome lo repite en cada hoja; el tfoot reserva su hueco. */
+  body.printing-player-list .plp-footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    margin: 0 !important;
+    background: #fff;
+  }
+  body.printing-player-list .plp-footer-space td { height: 9mm; }
+}
+@media screen {
+  .plp-footer-space { display: none; }
+}
+
+/* Vista previa en pantalla del informe de jugador (el navegador de VS Code no tiene vista previa de impresión). */
+@media screen {
+  .player-pdf-preview.is-open {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    overflow: auto;
+    background: rgba(15, 23, 42, .92);
+    padding: 0 0 12mm;
+  }
+  .player-pdf-preview-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8mm;
+    padding: 12px 20px;
+    border-bottom: 1px solid #334155;
+    background: #0f172a;
+    color: #fff;
+  }
+  .player-pdf-preview.is-open .player-pdf-report {
+    display: block;
+    box-sizing: border-box;
+    width: 210mm;
+    max-width: calc(100% - 24px);
+    margin: 0 auto;
+    padding: 12mm;
+    background: #fff;
+    color: #17231f;
+    font-family: 'Aptos', 'Segoe UI', sans-serif;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, .45);
+  }
+  .player-pdf-preview.is-open .pdf-new-page > td {
+    padding-top: 12mm;
+    border-top: 2px dashed #cbd5e1;
+  }
+}
+
+@media print, screen {
+  .player-pdf-report { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+
+  /* Barra de marca: discreta, para que el protagonista sea el jugador. */
   .pdf-header {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    padding: 2mm 0 5mm;
-    border-bottom: 2px solid #079669;
+    gap: 4mm;
+    margin-bottom: 3.5mm;
+    padding-bottom: 2.5mm;
+    border-bottom: .5mm solid #079669;
   }
-  .pdf-header h1 { margin: 1mm 0 0; color: #0b1713; font-size: 23pt; font-weight: 900; letter-spacing: -.04em; text-transform: uppercase; }
+  .pdf-brand { display: flex; align-items: center; gap: 2.5mm; }
+  .pdf-brand img { width: 10mm; height: 10mm; border-radius: 2.2mm; object-fit: cover; }
+  .pdf-brand strong { display: block; color: #0b1713; font-size: 9.5pt; font-weight: 900; letter-spacing: .05em; line-height: 1.1; }
+  .pdf-brand span { display: block; color: #07835e; font-size: 5.6pt; font-weight: 800; letter-spacing: .18em; text-transform: uppercase; }
+  .pdf-header-meta { display: flex; align-items: center; gap: 3mm; color: #65736e; font-size: 6.3pt; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .pdf-kicker, .pdf-section-label { margin: 0; color: #07835e; font-size: 7pt; font-weight: 900; letter-spacing: .18em; text-transform: uppercase; }
-  .pdf-date { margin: 1mm 0 0; color: #65736e; font-size: 7pt; }
-  .pdf-confidential { padding: 2mm 3mm; border: 1px solid #d6e2de; border-radius: 2mm; color: #5d6b66; font-size: 6.5pt; font-weight: 800; text-transform: uppercase; }
+  .pdf-confidential { padding: 1mm 2.5mm; border: 1px solid #d6e2de; border-radius: 99px; color: #5d6b66; font-size: 5.6pt; font-weight: 800; text-transform: uppercase; }
 
-  .pdf-player-hero { display: grid; grid-template-columns: 25mm 1fr auto; align-items: center; gap: 5mm; padding: 6mm 0; }
-  .pdf-player-photo { display: flex; width: 25mm; height: 25mm; align-items: center; justify-content: center; overflow: hidden; border: 1px solid #bdd4cc; border-radius: 5mm; background: #e7f3ef; color: #07835e; font-size: 20pt; font-weight: 900; }
+  /* Bloque del jugador */
+  .pdf-player-hero {
+    position: relative;
+    display: grid;
+    grid-template-columns: 34mm 1fr 40mm;
+    align-items: center;
+    gap: 6mm;
+    margin-bottom: 5mm;
+    padding: 5mm 6mm;
+    overflow: hidden;
+    border-radius: 5mm;
+    background: linear-gradient(118deg, #041f1a 0%, #073c31 55%, #0c5c48 100%);
+    color: #fff;
+    break-inside: avoid;
+  }
+  .pdf-player-hero::before {
+    content: '';
+    position: absolute;
+    right: -16mm;
+    top: 50%;
+    width: 62mm;
+    height: 62mm;
+    transform: translateY(-50%);
+    border: .4mm solid rgba(255, 255, 255, .07);
+    border-radius: 50%;
+    box-shadow: 0 0 0 9mm rgba(255, 255, 255, .025);
+  }
+  .pdf-player-hero::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 1.2mm;
+    background: linear-gradient(90deg, #10b981, #6ee7b7 60%, #0c5c48);
+  }
+  .pdf-player-hero > * { position: relative; z-index: 1; }
+  .pdf-player-photo { display: flex; width: 34mm; height: 34mm; align-items: center; justify-content: center; overflow: hidden; border: .9mm solid #fff; border-radius: 6mm; background: #0f5141; color: #9ff0d0; font-size: 28pt; font-weight: 900; box-shadow: 0 2mm 5mm rgba(0, 0, 0, .35); }
   .pdf-player-photo img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
-  .pdf-player-title h2 { margin: 1.2mm 0 0.5mm 0; color: #0d1714; font-size: 19pt; font-weight: 900; letter-spacing: -.035em; text-transform: uppercase; }
-  .pdf-player-title p { margin: 0; color: #64736e; font-size: 8pt; font-weight: 700; }
-  .pdf-player-title .pdf-player-full-name { margin: 0 0 1mm 0; color: #83918c; font-size: 8.5pt; font-weight: 400; font-style: italic; text-transform: none; }
-  .pdf-status { min-width: 35mm; padding: 3mm 4mm; border-radius: 3mm; background: #073c31; color: white; text-align: center; }
-  .pdf-status span { display: block; margin-bottom: 1mm; color: #70dbb5; font-size: 6pt; font-weight: 900; letter-spacing: .14em; text-transform: uppercase; }
-  .pdf-status strong { font-size: 8pt; text-transform: uppercase; }
+  .pdf-player-hero .pdf-section-label { color: #6ee7b7; font-size: 6.3pt; }
+  .pdf-player-title { min-width: 0; }
+  .pdf-player-title h2 { margin: 1.2mm 0 .8mm; color: #fff; font-size: 26pt; font-weight: 900; line-height: 1; letter-spacing: -.03em; text-transform: uppercase; overflow-wrap: anywhere; }
+  .pdf-player-title .pdf-player-full-name { margin: 0 0 3mm; color: #b6d8cd; font-size: 9pt; font-weight: 400; font-style: italic; text-transform: none; }
+  .pdf-player-chips { display: flex; flex-wrap: wrap; gap: 1.5mm; }
+  .pdf-player-chips span { padding: 1mm 2.6mm; border: 1px solid rgba(255, 255, 255, .2); border-radius: 99px; background: rgba(255, 255, 255, .08); color: #e6fff6; font-size: 6.4pt; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+  .pdf-player-club { display: flex; flex-direction: column; align-items: center; gap: 1.3mm; text-align: center; }
+  .pdf-club-crest { display: flex; width: 20mm; height: 20mm; align-items: center; justify-content: center; overflow: hidden; padding: 2.4mm; border-radius: 50%; background: #fff; color: #073c31; font-size: 15pt; font-weight: 900; box-shadow: 0 1.5mm 4mm rgba(0, 0, 0, .3); }
+  .pdf-club-crest img { width: 100%; height: 100%; object-fit: contain; }
+  .pdf-player-club strong { color: #fff; font-size: 7.4pt; font-weight: 900; line-height: 1.2; text-transform: uppercase; }
+  .pdf-player-club small { color: #9cc9bb; font-size: 5.8pt; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+  .pdf-status { margin-top: 1mm; padding: 1.2mm 3mm; border-radius: 99px; background: #10b981; color: #03241c; font-size: 6.3pt; font-weight: 900; letter-spacing: .08em; text-transform: uppercase; }
+
+  .pdf-footer-brand { display: inline-flex; align-items: center; gap: 1.8mm; }
+  .pdf-footer-brand img { width: 5mm; height: 5mm; border-radius: 1.2mm; object-fit: cover; }
+
+  /* Cabecera escueta: se repite en cada hoja impresa (thead); en la primera queda bajo la portada. */
+  .pdf-running-header {
+    display: flex;
+    height: 11mm;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4mm;
+    padding-bottom: 1.5mm;
+    border-bottom: .5mm solid #079669;
+    background: #fff;
+  }
+  .pdf-running-player { display: flex; align-items: center; gap: 2.5mm; min-width: 0; }
+  .pdf-running-logo { width: 7mm; height: 7mm; margin-right: 1mm; padding-right: 2.5mm; border-right: 1px solid #d6e2de; border-radius: 0; object-fit: contain; box-sizing: content-box; }
+  .pdf-running-photo { display: flex; width: 9mm; height: 9mm; flex-shrink: 0; align-items: center; justify-content: center; overflow: hidden; border-radius: 50%; background: #073c31; color: #9ff0d0; font-size: 9pt; font-weight: 900; }
+  .pdf-running-photo img { width: 100%; height: 100%; object-fit: cover; object-position: center 20%; }
+  .pdf-running-player strong { display: block; color: #0b1713; font-size: 10pt; font-weight: 900; letter-spacing: -.01em; line-height: 1.1; text-transform: uppercase; }
+  .pdf-running-player small { display: block; color: #65736e; font-size: 6.2pt; font-weight: 700; text-transform: uppercase; }
+  .pdf-running-crest { width: 7mm; height: 7mm; flex-shrink: 0; }
+  .pdf-running-crest img { width: 100%; height: 100%; object-fit: contain; }
+  .pdf-running-section { flex-shrink: 0; padding: 1.2mm 3mm; border-radius: 99px; background: #073c31; color: #fff; font-size: 6.2pt; font-weight: 900; letter-spacing: .1em; text-transform: uppercase; }
+
+  .pdf-cover { position: relative; z-index: 2; }
+  .pdf-cover .pdf-player-hero { margin-bottom: 0; }
+  /* La tabla sube 21 mm (thead de 15 mm + 6 mm) para que su primera cabecera quede oculta tras la portada. */
+  .pdf-flow { position: relative; z-index: 1; width: 100%; margin-top: -21mm; border-collapse: collapse; border-spacing: 0; }
+  .pdf-flow > thead > tr > td, .pdf-flow > tbody > tr > td { padding: 0; vertical-align: top; }
+  .pdf-flow > thead > tr > td { height: 15mm; padding-bottom: 4mm; box-sizing: border-box; }
+  .pdf-flow > tbody > tr:first-child > td { padding-top: 11mm; }
+  .pdf-flow > tbody > tr.pdf-new-page { break-before: page; page-break-before: always; }
+
+  .pdf-section-heading { display: flex; align-items: center; gap: 3mm; margin-bottom: 4mm; }
+  .pdf-section-heading::after { content: ''; flex: 1; height: .4mm; background: linear-gradient(90deg, #079669, #ffffff); }
+  .pdf-section-heading span { color: #073c31; font-size: 12pt; font-weight: 900; letter-spacing: -.01em; text-transform: uppercase; }
+
+  /* Resumen: estadísticas de temporada y valoración */
+  .pdf-season { break-inside: avoid; margin-bottom: 4mm; overflow: hidden; border: 1px solid #cfe3dc; border-radius: 4mm; background: linear-gradient(135deg, #f1faf6 0%, #ffffff 55%, #eef6fb 100%); }
+  .pdf-season-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4mm; padding: 2.8mm 4mm; border-bottom: 1px solid #d9e9e3; }
+  .pdf-season-head span { color: #07835e; font-size: 7.5pt; font-weight: 900; letter-spacing: .2em; text-transform: uppercase; }
+  .pdf-season-head small { color: #52605b; font-size: 6.3pt; font-weight: 700; text-align: right; }
+  .pdf-season-stats { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .pdf-season-stats > div { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 3.5mm 2mm; border-right: 1px solid #e1ece8; text-align: center; }
+  .pdf-season-stats > div:last-child { border-right: 0; }
+  .pdf-season-stats strong { display: flex; align-items: center; gap: 1.2mm; color: #0b1713; font-size: 20pt; font-style: italic; font-weight: 900; line-height: 1; letter-spacing: -.03em; }
+  .pdf-season-stats span { margin-top: 1.5mm; color: #66746f; font-size: 5.8pt; font-weight: 900; letter-spacing: .14em; text-transform: uppercase; }
+  .pdf-season-stats em { margin-top: .8mm; color: #0369a1; font-size: 6.5pt; font-style: normal; font-weight: 900; }
+  .pdf-season-stats .is-highlight { background: #073c31; }
+  .pdf-season-stats .is-highlight strong { color: #6ee7b7; }
+  .pdf-season-stats .is-highlight span { color: #b6d8cd; }
+  .pdf-cards i { display: inline-block; width: 2.6mm; height: 3.6mm; border-radius: .5mm; }
+  .pdf-cards i.is-yellow { background: #f59e0b; }
+  .pdf-cards i.is-red { margin-left: 1.5mm; background: #dc2626; }
+
+  .pdf-summary-scores { display: grid; grid-template-columns: 1.35fr .85fr .9fr; gap: 3mm; margin-bottom: 4mm; }
+  .pdf-score-card { break-inside: avoid; padding: 3.5mm 4mm; border: 1px solid #dbe6e2; border-radius: 4mm; background: #fff; }
+  .pdf-score-title { display: block; margin-bottom: 2.5mm; color: #07835e; font-size: 6pt; font-weight: 900; letter-spacing: .14em; text-transform: uppercase; }
+  .pdf-score-row { display: grid; grid-template-columns: 17mm 1fr 8mm; align-items: center; gap: 2mm; margin-bottom: 1.8mm; }
+  .pdf-score-row span { color: #485650; font-size: 6.5pt; font-weight: 800; text-transform: uppercase; }
+  .pdf-score-row strong { color: #087554; font-size: 8pt; font-weight: 900; text-align: right; }
+  .pdf-fit-card { background: linear-gradient(160deg, #eff6ff, #fff 70%); border-color: #cfe0f5; }
+  .pdf-fit-card .pdf-score-title { color: #1d4ed8; }
+  .pdf-fit-value { display: flex; align-items: baseline; gap: 1mm; margin-bottom: 2.5mm; }
+  .pdf-fit-value strong { color: #1d4ed8; font-size: 30pt; font-style: italic; font-weight: 900; line-height: 1; }
+  .pdf-fit-value small { color: #7b93c4; font-size: 9pt; font-weight: 900; }
+  .pdf-fit-card .pdf-rating-track i { background: linear-gradient(90deg, #2563eb, #60a5fa); }
+  .pdf-fit-card p { margin: 2.5mm 0 0; color: #334155; font-size: 7pt; font-weight: 800; }
+  .pdf-decision-card { display: flex; flex-direction: column; justify-content: space-between; gap: 3mm; background: #073c31; border-color: #073c31; }
+  .pdf-decision-card .pdf-score-title { margin-bottom: 1mm; color: #6ee7b7; }
+  .pdf-risk-value { display: block; color: #fff; font-size: 14pt; font-weight: 900; text-transform: uppercase; }
+  .pdf-next-step { display: block; color: #fff; font-size: 9pt; font-style: italic; font-weight: 900; line-height: 1.25; text-transform: uppercase; overflow-wrap: anywhere; }
+
+  .pdf-list-columns.pdf-summary-lists { grid-template-columns: 1fr 1fr; margin-top: 0; margin-bottom: 3mm; }
+  .pdf-summary-lists .is-strength { border-left: 1.2mm solid #10b981; }
+  .pdf-summary-lists .is-weakness { border-left: 1.2mm solid #f43f5e; }
+  .pdf-summary-lists .is-weakness span { color: #be123c; }
+  .pdf-summary-texts { margin-bottom: 3mm; }
+  .pdf-analysis.is-talent { border-color: #fde68a; background: #fffbeb; }
+  .pdf-analysis.is-talent span { color: #b45309; }
+
+  .pdf-field-notes { break-inside: avoid; padding: 3.5mm 4mm; border: 1px solid #dbe6e2; border-radius: 4mm; }
+  .pdf-field-note { padding: 2mm 0; border-top: 1px solid #edf2f0; }
+  .pdf-field-note:first-of-type { border-top: 0; padding-top: 0; }
+  .pdf-field-note p { margin: 0 0 1mm; color: #35423e; font-size: 7pt; font-style: italic; line-height: 1.4; }
+  .pdf-field-note small { color: #b45309; font-size: 6pt; font-weight: 800; text-transform: uppercase; }
 
   .pdf-top-grid { display: grid; grid-template-columns: 1.6fr .8fr; gap: 4mm; }
   .pdf-card { break-inside: avoid; overflow: hidden; border: 1px solid #d9e5e1; border-radius: 4mm; background: #fff; }
@@ -231,8 +456,11 @@
 
   .pdf-scouting-page { width: 100%; }
   .pdf-scouting-page .pdf-top-grid { grid-template-columns: 1.15fr .85fr; align-items: start; }
-  .pdf-scouting-page .pdf-player-hero { padding: 3mm 0; }
-  .pdf-scouting-page .pdf-player-photo { width: 20mm; height: 20mm; }
+  .pdf-cover-compact .pdf-player-hero { grid-template-columns: 28mm 1fr 36mm; padding: 4mm 5mm; }
+  .pdf-cover-compact .pdf-player-photo { width: 28mm; height: 28mm; }
+  .pdf-cover-compact .pdf-player-title h2 { font-size: 22pt; }
+  .pdf-cover-compact .pdf-club-crest { width: 16mm; height: 16mm; }
+  .pdf-cover-compact .pdf-flow > tbody > tr:first-child > td { padding-top: 9mm; }
   .pdf-scouting-page .pdf-print-pitch { width: 52mm !important; max-width: none !important; margin: 2mm auto !important; }
   .pdf-scouting-page .pdf-position-labels { font-size: 6pt; }
   .pdf-scouting-page .pdf-trajectory-card { margin-top: 2mm; }
@@ -264,7 +492,9 @@
   .pdf-analysis span { color: #07835e; font-size: 6pt; font-weight: 900; letter-spacing: .12em; text-transform: uppercase; }
   .pdf-analysis p { margin: 2mm 0 0; color: #35423e; font-size: 7.5pt; line-height: 1.45; white-space: pre-wrap; }
   .pdf-footer { display: flex; justify-content: space-between; margin-top: 5mm; padding-top: 3mm; border-top: 1px solid #cbd9d4; color: #77847f; font-size: 6pt; font-weight: 700; text-transform: uppercase; }
+}
 
+@media print {
   /* ── COMPARATIVA PDF ──────────────────────────────────────────────────── */
 
   body.printing-compare-report { background: #fff !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }

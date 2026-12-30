@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { FutgalPlayerStats } from './lib/futgal';
+
 export type UserRole = 'ADMIN' | 'COORD' | 'COORD_F11' | 'COORD_F8' | 'PRESID' | 'ENTREN' | 'SCOUT' | 'SCOUT_F11' | 'SCOUT_F8' | 'SUPERADMIN';
 
 export interface Profile {
@@ -16,6 +18,7 @@ export interface Profile {
   category_ids?: string[] | null;
   active: boolean;
   can_print?: boolean;
+  can_view_insertion_author?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -95,6 +98,7 @@ export interface Category {
 
 export interface Team {
   id: string;
+  owner_club_id?: string;
   name: string;
   club_name: string;
   category_id: string;
@@ -153,6 +157,7 @@ export interface TrajectoryEntry {
   assists?: number;
   yellow_cards: number;
   red_cards: number;
+  external_ref?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -204,6 +209,11 @@ export interface Player {
   lateralidad?: string;
   trajectory?: TrajectoryEntry[];
   contacts?: ContactEntry[];
+  lapreferente_url?: string | null;
+  lapreferente_synced_at?: string | null;
+  futgal_url?: string | null;
+  futgal_synced_at?: string | null;
+  futgal_stats?: FutgalPlayerStats | null;
 
   // Perfil detallado (Ratings 1-5)
   // Físicas
@@ -318,6 +328,7 @@ export interface Match {
   score?: string;
   observed_players_ids: string[];
   created_at: string;
+  tactical_analysis?: import('./lib/matchAnalysis').MatchAnalysis | Record<string, never> | null;
 }
 
 export interface Report {

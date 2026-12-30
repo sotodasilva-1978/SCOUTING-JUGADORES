@@ -82,6 +82,11 @@ export function getStatusLabel(status: string) {
     'SIGNED': 'FICHADO',
     'DISCARDED': 'DESCARTADO',
     'NOT_AVAILABLE': 'INDISPONIBLE',
+    // Valores antiguos guardados en español.
+    'EN_SEGUIMIENTO': 'SEGUIMIENTO',
+    'PRIORIDAD': 'PRIORIDAD',
+    'INTERESANTE': 'INTERESANTE',
+    'MUY_INTERESANTE': 'MUY INTERESANTE',
   };
   return labels[status] || status;
 }
@@ -198,7 +203,7 @@ export function calculateCategory(birthYear?: number | null, birthDate?: string 
 // ─── Helpers de formato de juego ─────────────────────────────────────────────
 
 const F11_CATS = ['JUVENIL', 'CADETE', 'INFANTIL'];
-const F8_CATS = ['ALEVÍN', 'ALEVIN', 'BENJAMÍN', 'BENJAMIN', 'PRE-BENJAMÍN', 'PRE-BENJAMIN'];
+const F8_CATS = ['ALEVÍN', 'ALEVIN', 'BENJAMÍN', 'BENJAMIN', 'PRE-BENJAMÍN', 'PRE-BENJAMIN', 'MINIS'];
 
 export function isF11Category(cat: string): boolean {
   return F11_CATS.some(c => cat.toUpperCase() === c);
@@ -271,4 +276,22 @@ export function getSportName(firstName: string, lastName?: string, shortName?: s
   }
   const lastNamePart = lastName ? lastName.split(' ')[0] : '';
   return `${firstName} ${lastNamePart}`.trim();
+}
+
+const LATERALITY_LABELS: Record<string, string> = {
+  RIGHT: 'Diestro', DIESTRO: 'Diestro', DIESTRA: 'Diestro', DERECHO: 'Diestro', DERECHA: 'Diestro',
+  LEFT: 'Zurdo', ZURDO: 'Zurdo', ZURDA: 'Zurdo', IZQUIERDO: 'Zurdo', IZQUIERDA: 'Zurdo',
+  BOTH: 'Ambidiestro', AMBIDIESTRO: 'Ambidiestro', AMBIDIESTRA: 'Ambidiestro', AMBOS: 'Ambidiestro',
+};
+
+/** Lateralidad siempre en español; '' si no se conoce. */
+export function getLateralityLabel(lateralidad?: string | null, dominantFoot?: string | null): string {
+  for (const value of [lateralidad, dominantFoot]) {
+    const text = (value || '').trim();
+    if (!text) continue;
+    const key = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    if (key === 'UNKNOWN') continue;
+    return LATERALITY_LABELS[key] ?? text;
+  }
+  return '';
 }

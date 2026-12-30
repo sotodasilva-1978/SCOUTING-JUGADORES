@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { useState, useRef, useEffect } from 'react';
 import { cn, calculateCategory } from '../lib/utils';
 import { supabase } from '../lib/supabase';
+import { StorageImage, useStorageAsset } from './StorageImage';
 import type { UserRole, Profile, Client as ClientType, PaymentEntry, PlanType } from '../types';
 import { PLAN_INFO } from '../types';
 import { getTrainerCategories, TRAINER_CATEGORIES } from '../lib/trainerCategories';
@@ -43,6 +44,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
   const [editCategories, setEditCategories] = useState<string[]>([]);
   const [editActive, setEditActive] = useState(true);
   const [editCanPrint, setEditCanPrint] = useState(false);
+  const [togglingAuthorId, setTogglingAuthorId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
@@ -114,6 +116,24 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
 
   const cancelEdit = () => { setEditingId(null); };
 
+  const toggleInsertionAuthor = async (p: Profile) => {
+    if (!isSuperAdmin) return;
+    setTogglingAuthorId(p.id);
+    setFeedback(null);
+    const { data, error } = await supabase
+      .from('profiles')
+      .update({ can_view_insertion_author: !p.can_view_insertion_author, updated_at: new Date().toISOString() })
+      .eq('id', p.id)
+      .select('*')
+      .single();
+    setTogglingAuthorId(null);
+    if (error) {
+      setFeedback({ id: p.id, ok: false, msg: `No se pudo cambiar el acceso al autor del alta: ${error.message}` });
+      return;
+    }
+    setProfiles(prev => prev.map(x => x.id === p.id ? data as Profile : x));
+  };
+
   const handleDelete = async (p: Profile) => {
     if (!window.confirm(`¿Seguro que quieres eliminar a ${p.full_name || p.email}? Perderá el acceso a la plataforma. Esta acción no se puede deshacer.`)) return;
     setDeletingId(p.id);
@@ -125,7 +145,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
     if (error) {
       setFeedback({ id: p.id, ok: false, msg: error.message });
     } else if (!data || data.length === 0) {
-      setFeedback({ id: p.id, ok: false, msg: 'No se pudo eliminar: faltan permisos (RLS) en la tabla profiles. Ejecuta fix_profiles_delete_policy_migration.sql en Supabase.' });
+      setFeedback({ id: p.id, ok: false, msg: 'No se pudo eliminar el perfil: comprueba que eres administrador de este cliente y que tu sesión sigue activa.' });
     } else {
       setProfiles(prev => prev.filter(x => x.id !== p.id));
       if (editingId === p.id) setEditingId(null);
@@ -170,79 +190,28 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
     setInviting(true);
     setInviteResult(null);
 
-    // REST API directa — evita restricciones del SDK sin necesitar service role key
-    let authUserId: string | null = null;
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/auth/v1/signup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
+      const { data, error } = await supabase.functions.invoke('admin-create-user', {
+        body: {
+          clubId, email: inviteEmail.trim(), password: invitePassword,
+          fullName: inviteName.trim() || inviteEmail.split('@')[0], role: inviteRole,
+          categoryIds: inviteRole === 'ENTREN' ? inviteCategories : [],
+          canPrint: ['ADMIN', 'PRESID'].includes(inviteRole),
         },
-        body: JSON.stringify({
-          email: inviteEmail.trim(),
-          password: invitePassword,
-          data: { full_name: inviteName.trim() },
-        }),
       });
-
-      const json = await res.json();
-
-      if (!res.ok) {
-        const msg = json?.msg || json?.message || json?.error_description || json?.error || `Error ${res.status}`;
-        setInviteResult({ ok: false, msg: String(msg) });
-        setInviting(false);
-        return;
-      }
-
-      // /auth/v1/signup devuelve { user: { id } } o directamente { id }
-      const userId = json?.user?.id || json?.id;
-      if (!userId) {
-        setInviteResult({ ok: false, msg: 'No se pudo crear el usuario. Respuesta: ' + JSON.stringify(json).slice(0, 120) });
-        setInviting(false);
-        return;
-      }
-
-      authUserId = userId;
-    } catch (err: any) {
-      setInviteResult({ ok: false, msg: err?.message || 'Error de red al crear usuario' });
+      if (error || !data?.ok) throw new Error(data?.error || error?.message || 'No se pudo crear el usuario.');
+      setInviteResult({ ok: true, msg: `Usuario ${inviteEmail} creado correctamente. Ya puede acceder a la app.` });
+      setInviteEmail('');
+      setInviteName('');
+      setInvitePassword('');
+      setInviteRole('SCOUT');
+      setInviteCategories([]);
+      await loadProfiles();
+    } catch (error) {
+      setInviteResult({ ok: false, msg: error instanceof Error ? error.message : 'Error al crear el usuario.' });
+    } finally {
       setInviting(false);
-      return;
     }
-
-    const data = { user: { id: authUserId! } };
-
-    // Insert profile with correct role and optional category
-    const profilePayload: Record<string, unknown> = {
-      user_id: data.user.id,
-      email: inviteEmail.trim(),
-      full_name: inviteName.trim() || inviteEmail.split('@')[0],
-      role: inviteRole,
-      active: true,
-      can_print: ['ADMIN', 'SUPERADMIN', 'PRESID'].includes(inviteRole),
-      ...(clubId ? { club_id: clubId } : {}),
-    };
-    profilePayload.category_id = inviteRole === 'ENTREN' ? (inviteCategories[0] || null) : null;
-    profilePayload.category_ids = inviteRole === 'ENTREN' ? inviteCategories : [];
-
-    const { error: profileErr } = await supabase
-      .from('profiles')
-      .upsert([profilePayload], { onConflict: 'user_id' });
-
-    if (profileErr) {
-      setInviteResult({ ok: false, msg: 'Usuario creado pero error al guardar perfil: ' + profileErr.message });
-      setInviting(false);
-      return;
-    }
-
-    setInviting(false);
-    setInviteResult({ ok: true, msg: `Usuario ${inviteEmail} creado correctamente. Ya puede acceder a la app.` });
-    setInviteEmail('');
-    setInviteName('');
-    setInvitePassword('');
-    setInviteRole('SCOUT');
-    setInviteCategories([]);
-    await loadProfiles();
   };
 
   return (
@@ -379,7 +348,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                   ))}
                 </div>
                 <p className="text-[9px] text-cyan-500/60 font-bold uppercase tracking-wide px-1">
-                  {inviteRole === 'SCOUT_F11' ? 'Solo verá jugadores F11 (Cadete, Juvenil, Senior)' : inviteRole === 'SCOUT_F8' ? 'Solo verá jugadores F8 (Alevín, Benjamín, etc.)' : 'Acceso completo a todos los jugadores'}
+                  {inviteRole === 'SCOUT_F11' ? 'Solo verá jugadores F11 (Cadete, Juvenil, Senior)' : inviteRole === 'SCOUT_F8' ? 'Solo verá jugadores F8 (Alevín, Benjamín, Pre-Benjamín y Minis)' : 'Acceso completo a todos los jugadores'}
                 </p>
               </div>
             )}
@@ -405,7 +374,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                   ))}
                 </div>
                 <p className="text-[9px] text-blue-500/60 font-bold uppercase tracking-wide px-1">
-                  {inviteRole === 'COORD_F11' ? 'Solo verá jugadores F11 (Cadete, Juvenil, Senior)' : inviteRole === 'COORD_F8' ? 'Solo verá jugadores F8 (Alevín, Benjamín, etc.)' : 'Acceso completo a todos los jugadores'}
+                  {inviteRole === 'COORD_F11' ? 'Solo verá jugadores F11 (Cadete, Juvenil, Senior)' : inviteRole === 'COORD_F8' ? 'Solo verá jugadores F8 (Alevín, Benjamín, Pre-Benjamín y Minis)' : 'Acceso completo a todos los jugadores'}
                 </p>
               </div>
             )}
@@ -446,22 +415,26 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                   ? "bg-slate-900 border-emerald-500/30"
                   : "bg-slate-950 border-slate-800 hover:border-slate-700"
               )}>
-                <div className="flex flex-wrap items-start gap-3 sm:flex-nowrap sm:items-center sm:gap-4">
-                  {/* Avatar */}
-                  <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-slate-400 text-base shrink-0">
-                    {(p.full_name || p.email)[0].toUpperCase()}
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                  <div className="flex min-w-0 items-start gap-3 sm:flex-1 sm:items-center">
+                    {/* Avatar */}
+                    <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-black text-slate-400 text-base shrink-0">
+                      {(p.full_name || p.email)[0].toUpperCase()}
+                    </div>
+
+                    {/* Info */}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-slate-200 leading-tight whitespace-normal break-words">{p.full_name || '—'}</p>
+                      <p className="text-xs text-slate-500 truncate">{p.email}</p>
+                      {p.role === 'ENTREN' && !isEditing && (
+                        <p className="text-xs text-amber-300 mt-1 whitespace-normal">
+                          {getTrainerCategories(p).map(id => TRAINER_CATEGORIES.find(([category]) => category === id)?.[1] ?? id).join(' · ') || 'Sin categorías asignadas'}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Info */}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-slate-200 leading-tight whitespace-normal break-words">{p.full_name || '—'}</p>
-                    <p className="hidden sm:block text-xs text-slate-500 truncate">{p.email}</p>
-                    {p.role === 'ENTREN' && !isEditing && (
-                      <p className="text-xs text-amber-300 mt-1 whitespace-normal">
-                        {getTrainerCategories(p).map(id => TRAINER_CATEGORIES.find(([category]) => category === id)?.[1] ?? id).join(' · ') || 'Sin categorías asignadas'}
-                      </p>
-                    )}
-                  </div>
+                  <div className="flex flex-wrap items-center gap-2 sm:flex-1 sm:justify-end">
 
                   {/* Role badge (view mode) */}
                   {!isEditing && (
@@ -480,7 +453,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                   {/* Print permission badge (view mode) */}
                   {!isEditing && (
                     <span
-                      title={p.can_print ? 'Puede imprimir informes' : 'No puede imprimir informes'}
+                      title={p.can_print ? 'Puede imprimir informes y listados' : 'No puede imprimir informes ni listados'}
                       className={cn(
                         "hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold uppercase shrink-0",
                         p.can_print ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20" : "text-slate-500 bg-slate-800/50 border-slate-700"
@@ -488,6 +461,30 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                     >
                       {p.can_print ? <PrinterCheck size={12} /> : <Printer size={12} />}
                     </span>
+                  )}
+
+                  {/* Insertion author access (view mode, solo Super Admin) */}
+                  {isSuperAdmin && !isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => toggleInsertionAuthor(p)}
+                      disabled={togglingAuthorId === p.id}
+                      aria-pressed={!!p.can_view_insertion_author}
+                      title={p.can_view_insertion_author
+                        ? 'Ve quién dio de alta cada jugador. Pulsa para quitar el acceso.'
+                        : 'No ve quién dio de alta los jugadores. Pulsa para dar acceso.'}
+                      className={cn(
+                        "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold uppercase shrink-0 transition-colors disabled:opacity-50",
+                        p.can_view_insertion_author
+                          ? "text-amber-300 bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/20"
+                          : "text-slate-500 bg-slate-800/50 border-slate-700 hover:text-slate-300"
+                      )}
+                    >
+                      {togglingAuthorId === p.id
+                        ? <Loader2 size={12} className="animate-spin" />
+                        : p.can_view_insertion_author ? <Eye size={12} /> : <EyeOff size={12} />}
+                      Ver alta
+                    </button>
                   )}
 
                   {/* Edit button */}
@@ -523,6 +520,7 @@ function UsersTab({ currentUserRole, clubId }: { currentUserRole: UserRole; club
                       {deletingId === p.id ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
                     </button>
                   )}
+                  </div>
                 </div>
 
                 {/* Feedback (view mode, p.ej. error al borrar) */}
@@ -811,6 +809,7 @@ export function SettingsPanel({
   const [secondaryColor, setSecondaryColor] = useState('#0f172a');
   const [tertiaryColor, setTertiaryColor] = useState('#f59e0b');
   const [backgroundPreview, setBackgroundPreview] = useState<string | null>(null);
+  const resolvedBackground = useStorageAsset(backgroundPreview);
   const [subscriptionStatus, setSubscriptionStatus] = useState('trial');
   const [planType, setPlanType] = useState<PlanType>('basico');
   const [subscriptionStartDate, setSubscriptionStartDate] = useState('');
@@ -974,9 +973,7 @@ export function SettingsPanel({
       const isRLS = err.message?.includes('row-level security') || err.code === '42501';
       if (isRLS) {
         alert(
-          'Sin permisos para crear la configuración inicial.\n\n' +
-          'Ve a Supabase → Authentication → Policies → tabla "rating_weights" ' +
-          'y añade una política INSERT para usuarios autenticados (auth.uid() IS NOT NULL).'
+          'Sin permisos para modificar los pesos de este cliente. Comprueba tu rol de administrador y la migración de aislamiento; no abras las políticas RLS.'
         );
       } else {
         alert('Error al guardar pesos: ' + err.message);
@@ -1176,7 +1173,7 @@ export function SettingsPanel({
           ))}
         </div>
 
-        <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl p-6 md:p-8 backdrop-blur-sm">
+        <div className="min-w-0 flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl p-6 md:p-8 backdrop-blur-sm">
           {activeTab === 'usuarios' && <UsersTab currentUserRole={currentRole} clubId={clubId} />}
 
           {activeTab === 'activity' && isSuperAdmin && <ActivityPanel clientId={clubId} />}
@@ -1270,7 +1267,7 @@ export function SettingsPanel({
               <div className="flex flex-col sm:flex-row gap-6 items-start sm:items-center py-4 bg-slate-950/50 p-6 rounded-2xl border border-slate-800/50">
                 <div className="w-24 h-24 rounded-2xl flex items-center justify-center overflow-hidden group/logo relative">
                   {logoPreview ? (
-                    <img src={logoPreview} alt="Logo preview" className="w-full h-full object-contain" />
+                    <StorageImage src={logoPreview} alt="Logo preview" className="w-full h-full object-contain" />
                   ) : (
                     <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-700">
                       <Shield size={32} strokeWidth={1.5} />
@@ -1301,7 +1298,7 @@ export function SettingsPanel({
               <div className="flex flex-col sm:flex-row gap-6 items-start sm:items-center py-4 bg-slate-950/50 p-6 rounded-2xl border border-slate-800/50">
                 <div
                   className="w-40 h-24 bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden bg-cover bg-center shrink-0"
-                  style={backgroundPreview ? { backgroundImage: `url(${backgroundPreview})` } : undefined}
+                  style={resolvedBackground ? { backgroundImage: `url(${resolvedBackground})` } : undefined}
                 />
                 <div className="space-y-4 flex-1">
                   <div>

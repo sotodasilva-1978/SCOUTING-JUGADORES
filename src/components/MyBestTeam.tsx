@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, Filter, User } from 'lucide-react';
 import { calculateCategory, cn, formatRating, getSportName, sortCategories } from '../lib/utils';
 import type { Player } from '../types';
+import { StorageImage } from './StorageImage';
 
 type FormationSlot = {
   id: string;
@@ -158,7 +159,7 @@ function PitchBoard({
                       <div className="min-w-0 flex items-center gap-2">
                         <div className="w-5 h-5 shrink-0 rounded-md overflow-hidden bg-slate-900 border border-white/10">
                           {player.avatar_url ? (
-                            <img
+                            <StorageImage
                               src={player.avatar_url}
                               alt={getSportName(player.first_name, player.last_name, player.short_name)}
                               className="w-full h-full object-cover object-[center_20%]"

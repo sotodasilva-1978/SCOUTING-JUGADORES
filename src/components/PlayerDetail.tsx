@@ -5,15 +5,24 @@ import {
   TrendingUp, XCircle, Info, Eye,
   MapPin, Gavel, MousePointer2, Loader2,
   LayoutDashboard, Smartphone, Monitor, Mic, Play, ExternalLink, Printer,
-  HelpCircle, Upload, Link2, Youtube
+  HelpCircle, Upload, Link2, Youtube, RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Player, Report, Match, Video as VideoType, TrajectoryEntry, HistoryLog, ContactEntry } from '../types';
-import { cn, formatRating, getStatusColor, calculateCategory, computeAge, getSportName, appendDictatedListItem } from '../lib/utils';
-import { useMemo, useState, useRef, useEffect, ChangeEvent } from 'react';
+import { getPlayerCategory, getPlayerCategoryLabel } from '../lib/playerCategory';
+import { cn, formatRating, getStatusColor, calculateCategory, computeAge, getSportName, getLateralityLabel, appendDictatedListItem } from '../lib/utils';
+import { useMemo, useState, useRef, useEffect, ChangeEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase, uploadPlayerPhoto } from '../lib/supabase';
+import { StorageImage } from './StorageImage';
+import { FootballPitch } from './FootballPitch';
+
+const PDF_APP_LOGO = '/as-pro-scout-icon-v2-192.png';
 import { findOrCreateClub, normalizeClubName } from '../lib/clubs';
+import { saveLaPreferenteUrl, syncPlayerFromLaPreferente } from '../lib/lapreferenteSync';
+import { careerStatAvailability, careerTeamDisplay } from '../lib/lapreferente';
+import { saveFutgalUrl, syncPlayerFromFutgal } from '../lib/futgalSync';
+import { currentFootballSeason, type FutgalPlayerStats } from '../lib/futgal';
 import { formatClubFitDisplay } from '../lib/clubModel';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -248,31 +257,7 @@ function PitchMap({ position, secondaryPositions = [], className }: { position: 
     className={cn("relative w-full max-w-[260px] mx-auto aspect-[68/100] overflow-hidden rounded-xl border border-emerald-400/25", className)}
     style={{ background: '#062d27', boxShadow: '0 24px 60px rgba(0,0,0,0.35), inset 0 0 35px rgba(16,185,129,0.08)' }}
   >
-    <svg
-      viewBox="0 0 680 1000"
-      className="absolute inset-0 h-full w-full"
-      aria-hidden="true"
-      style={{ background: 'linear-gradient(to bottom, #0b4a3c 0%, #052b26 100%)' }}
-    >
-      {/* rayas de césped */}
-      <rect width="68" height="1000" x="0"   fill="#ffffff" fillOpacity="0.025" />
-      <rect width="68" height="1000" x="136" fill="#ffffff" fillOpacity="0.025" />
-      <rect width="68" height="1000" x="272" fill="#ffffff" fillOpacity="0.025" />
-      <rect width="68" height="1000" x="408" fill="#ffffff" fillOpacity="0.025" />
-      <rect width="68" height="1000" x="544" fill="#ffffff" fillOpacity="0.025" />
-      <g fill="none" stroke="#d9fff2" strokeOpacity="0.42" strokeWidth="4">
-        <rect x="38" y="38" width="604" height="924" rx="10" />
-        <path d="M38 500h604" />
-        <circle cx="340" cy="500" r="92" />
-        <circle cx="340" cy="500" r="5" fill="#d9fff2" />
-        <path d="M205 38v150h270V38M265 38v62h150V38" />
-        <path d="M205 962V812h270v150M265 962v-62h150v62" />
-        <path d="M279 188a76 76 0 0 0 122 0M279 812a76 76 0 0 1 122 0" />
-        <circle cx="340" cy="130" r="5" fill="#d9fff2" />
-        <circle cx="340" cy="870" r="5" fill="#d9fff2" />
-        <path d="M285 38V22h110v16M285 962v16h110v-16" />
-      </g>
-    </svg>
+    <FootballPitch />
 
     {(secondaryPositions || []).filter(Boolean).map((pos, i) => (
       <div key={`${pos}-${i}`} className="absolute transition-all duration-500" style={makeDotStyle(pos)}>
@@ -373,6 +358,8 @@ interface PlayerDetailProps {
   onAddVideo: (video: { url: string; title: string; description?: string; is_key?: boolean }) => void;
   onDeleteVideo?: (videoId: string) => void;
   onUpdatePlayer?: (player: Player) => void;
+  // Cambios ya guardados en BD que solo hay que reflejar en el estado de la app.
+  onPlayerPatched?: (patch: Partial<Player>) => void;
   onAddFieldNote?: (text: string, score?: number) => void;
   onUpdateFieldNote?: (reportId: string, text: string, score?: number) => void;
   onDeleteFieldNote?: (reportId: string) => void;
@@ -380,6 +367,7 @@ interface PlayerDetailProps {
   userRole?: string;
   userId?: string;
   canPrint?: boolean;
+  canViewInsertionAuthor?: boolean;
 }
 
 function SpeechToTextButton({ onTranscript, className }: { onTranscript: (text: string) => void; className?: string }) {
@@ -434,6 +422,26 @@ const CONTACT_TYPE_CONFIG: Record<string, { dot: string; badge: string }> = {
   'Cambio de decisión':  { dot: 'bg-violet-500',  badge: 'bg-violet-500/15 border-violet-500/30 text-violet-300' },
 };
 
+const mapCareerRow = (entry: any): TrajectoryEntry => ({
+  id: entry.id,
+  player_id: entry.player_id,
+  club_id: entry.club_id,
+  club_name_snapshot: entry.club_name_snapshot,
+  season: entry.season,
+  team: entry.team_name,
+  category: entry.category,
+  competition: entry.competition,
+  matches_played: entry.matches_played,
+  starts: entry.matches_started ?? undefined,
+  minutes_played: entry.minutes_played,
+  goals: entry.goals,
+  yellow_cards: entry.yellow_cards,
+  red_cards: entry.red_cards,
+  external_ref: entry.external_ref,
+  created_at: entry.created_at,
+  updated_at: entry.updated_at,
+});
+
 export function PlayerDetail({
   player,
   reports, 
@@ -448,14 +456,17 @@ export function PlayerDetail({
   onAddVideo,
   onDeleteVideo,
   onUpdatePlayer,
+  onPlayerPatched,
   onAddFieldNote,
   onUpdateFieldNote,
   onDeleteFieldNote,
   initialTab = 'resumen',
   userRole,
-  canPrint = false
+  canPrint = false,
+  canViewInsertionAuthor = false
 }: PlayerDetailProps) {
-  const [firstOpen, setFirstOpen] = useState<{ actor_name: string; first_opened_at: string } | null>(null);
+  const [firstInsertion, setFirstInsertion] = useState<{ name: string; date: string } | null>(null);
+  const [insertionStatus, setInsertionStatus] = useState('');
   const [activeTab, setActiveTab] = useState(initialTab);
   const [editMode, setEditMode] = useState(false);
   const [formData, setFormData] = useState<Partial<Player>>({ ...player });
@@ -468,12 +479,107 @@ export function PlayerDetail({
   const [careerClubs, setCareerClubs] = useState<{ id: string; name: string; logo_url?: string | null }[]>([]);
   const [savingCareer, setSavingCareer] = useState(false);
   const [careerError, setCareerError] = useState('');
+  const [lpUrl, setLpUrl] = useState(player.lapreferente_url || '');
+  const [lpLinkedUrl, setLpLinkedUrl] = useState(player.lapreferente_url || null);
+  const [lpSyncedAt, setLpSyncedAt] = useState(player.lapreferente_synced_at || null);
+  const [lpSyncing, setLpSyncing] = useState(false);
+  const [lpMessage, setLpMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    setLpUrl(player.lapreferente_url || '');
+    setLpLinkedUrl(player.lapreferente_url || null);
+    setLpSyncedAt(player.lapreferente_synced_at || null);
+    setLpMessage(null);
+  }, [player.id]);
+  // La sincronización automática semanal (App) puede actualizar la fecha mientras se ve la ficha.
+  useEffect(() => {
+    if (player.lapreferente_synced_at) setLpSyncedAt(player.lapreferente_synced_at);
+  }, [player.lapreferente_synced_at]);
+
+  const [fgUrl, setFgUrl] = useState(player.futgal_url || '');
+  const [fgLinkedUrl, setFgLinkedUrl] = useState(player.futgal_url || null);
+  const [fgSyncedAt, setFgSyncedAt] = useState(player.futgal_synced_at || null);
+  const [fgStats, setFgStats] = useState<FutgalPlayerStats | null>(player.futgal_stats || null);
+  const [fgSyncing, setFgSyncing] = useState(false);
+  const [fgMessage, setFgMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    setFgUrl(player.futgal_url || '');
+    setFgLinkedUrl(player.futgal_url || null);
+    setFgSyncedAt(player.futgal_synced_at || null);
+    setFgStats(player.futgal_stats || null);
+    setFgMessage(null);
+  }, [player.id]);
+  // La sincronización automática semanal (App) puede traer datos nuevos mientras se ve la ficha.
+  useEffect(() => {
+    if (player.futgal_synced_at) setFgSyncedAt(player.futgal_synced_at);
+    if (player.futgal_stats) setFgStats(player.futgal_stats);
+  }, [player.futgal_synced_at, player.futgal_stats]);
+  const futgalSeasonOutdated = !!fgStats && fgStats.season < currentFootballSeason();
+
+  // Hoja de resumen e informe: totales de la temporada más reciente. Si Futgal tiene esa temporada
+  // (o una más nueva que la trayectoria), sus datos oficiales mandan; los minutos siguen viniendo de la trayectoria.
+  const currentSeasonStats = useMemo(() => {
+    const careerSeason = careerEntries.map(entry => entry.season).filter(Boolean).sort().reverse()[0];
+    const useFutgal = !!fgStats && (!careerSeason || fgStats.season >= careerSeason);
+    const season = useFutgal ? fgStats!.season : careerSeason;
+    if (!season) return null;
+    const rows = careerEntries.filter(entry => entry.season === season);
+    const withData = rows.filter(entry => entry.matches_played > 0 || (entry.minutes_played ?? entry.minutes ?? 0) > 0);
+    const shownRows = withData.length > 0 ? withData : rows;
+    const sum = (list: TrajectoryEntry[], pick: (entry: TrajectoryEntry) => number) => list.reduce((total, entry) => total + (pick(entry) || 0), 0);
+    const minutesOf = (entry: TrajectoryEntry) => entry.minutes_played ?? entry.minutes ?? 0;
+    const availability = rows.map(entry => ({ entry, ...careerStatAvailability({ ...entry, minutes_played: minutesOf(entry) }) }));
+    const minutesRows = availability.filter(item => item.minutes).map(item => item.entry);
+    const teamDisplay = (entry: TrajectoryEntry) =>
+      careerTeamDisplay(entry.team, entry.club_name_snapshot || careerClubs.find(club => club.id === entry.club_id)?.name || '');
+
+    if (useFutgal && fgStats) {
+      const careerMinutes = minutesRows.length > 0 ? sum(minutesRows, minutesOf) : 0;
+      const played = fgStats.played;
+      return {
+        season,
+        source: 'futgal' as const,
+        played,
+        starts: fgStats.started,
+        subs: Math.max(0, played - fgStats.started),
+        minutes: careerMinutes > 0 ? careerMinutes : null,
+        goals: fgStats.goals,
+        yellow: fgStats.yellowCards,
+        red: fgStats.redCards + fgStats.doubleYellowCards,
+        goalsPerMatch: played > 0 ? (fgStats.goals / played).toLocaleString('es-ES', { maximumFractionDigits: 2 }) : 'N/A',
+        teams: [rows.length === 1
+          ? { ...teamDisplay(rows[0]), competition: fgStats.competition }
+          : { club: fgStats.team, letter: '', team: '', competition: fgStats.competition }],
+      };
+    }
+
+    const goalsRows = availability.filter(item => item.goals).map(item => item.entry);
+    const played = sum(rows, entry => entry.matches_played);
+    const minutes = minutesRows.length > 0 ? sum(minutesRows, minutesOf) : null;
+    const goals = goalsRows.length > 0 ? sum(goalsRows, entry => entry.goals) : null;
+    const playedRows = rows.filter(entry => entry.matches_played > 0);
+    const starts = playedRows.length > 0 && playedRows.every(entry => typeof entry.starts === 'number') ? sum(playedRows, entry => entry.starts || 0) : null;
+    return {
+      season,
+      source: 'trayectoria' as const,
+      played,
+      starts,
+      subs: starts === null ? null : Math.max(0, played - starts),
+      minutes,
+      goals,
+      yellow: sum(rows, entry => entry.yellow_cards),
+      red: sum(rows, entry => entry.red_cards),
+      goalsPerMatch: goals !== null && played > 0 ? (goals / played).toLocaleString('es-ES', { maximumFractionDigits: 2 }) : 'N/A',
+      teams: shownRows.map(entry => ({ ...teamDisplay(entry), competition: entry.competition || '' })),
+    };
+  }, [careerEntries, careerClubs, fgStats]);
   const [contacts, setContacts] = useState<ContactEntry[]>(player.contacts || []);
   const [newContactType, setNewContactType] = useState('Primer contacto');
   const [newContactNote, setNewContactNote] = useState('');
   const [savingContact, setSavingContact] = useState(false);
   const [contactError, setContactError] = useState('');
   const [showPrintSelector, setShowPrintSelector] = useState(false);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [preparingPrint, setPreparingPrint] = useState(false);
   const [printMode, setPrintMode] = useState<'summary' | 'scouting' | 'data' | 'profile' | 'complete'>('scouting');
   const [lightboxVideo, setLightboxVideo] = useState<VideoType | null>(null);
   const videoPlayerRef = useRef<HTMLDivElement>(null);
@@ -511,23 +617,7 @@ export function PlayerDetail({
       ]);
       if (cancelled) return;
       if (!entriesResult.error && entriesResult.data) {
-        setCareerEntries(entriesResult.data.map((entry: any) => ({
-          id: entry.id,
-          player_id: entry.player_id,
-          club_id: entry.club_id,
-          club_name_snapshot: entry.club_name_snapshot,
-          season: entry.season,
-          team: entry.team_name,
-          category: entry.category,
-          competition: entry.competition,
-          matches_played: entry.matches_played,
-          minutes_played: entry.minutes_played,
-          goals: entry.goals,
-          yellow_cards: entry.yellow_cards,
-          red_cards: entry.red_cards,
-          created_at: entry.created_at,
-          updated_at: entry.updated_at,
-        })));
+        setCareerEntries(entriesResult.data.map(mapCareerRow));
       }
       if (!clubsResult.error && clubsResult.data) setCareerClubs(clubsResult.data);
       if (!contactsResult.error && contactsResult.data) setContacts(contactsResult.data);
@@ -538,25 +628,49 @@ export function PlayerDetail({
 
   useEffect(() => {
     let cancelled = false;
-    setFirstOpen(null);
-    if (userRole !== 'SUPERADMIN') return () => { cancelled = true; };
-    supabase
-      .from('player_first_opens')
-      .select('actor_name, first_opened_at')
-      .eq('player_id', player.id)
-      .maybeSingle()
-      .then(({ data, error }) => {
+    setFirstInsertion(null);
+    setInsertionStatus('Cargando autor...');
+    if (!canViewInsertionAuthor) return () => { cancelled = true; };
+    const loadFirstInsertion = async () => {
+      try {
+        let query = supabase.from('scouting_activity')
+          .select('actor_name, created_at')
+          .eq('entity_id', player.id)
+          .eq('event_type', 'player_created')
+          .eq('entity_type', 'jugador');
+        if (player.owner_club_id) query = query.eq('client_id', player.owner_club_id);
+        const { data, error } = await query.order('created_at', { ascending: true }).order('id').limit(1).maybeSingle();
         if (cancelled) return;
-        if (error) console.warn('No se pudo consultar la primera apertura:', error.message);
-        else setFirstOpen(data);
-      });
+        if (error) throw error;
+        if (data) {
+          setFirstInsertion({ name: data.actor_name, date: data.created_at });
+          return;
+        }
+        if (player.created_by) {
+          const { data: profile, error: profileError } = await supabase.from('profiles')
+            .select('full_name').eq('user_id', player.created_by).limit(1).maybeSingle();
+          if (cancelled) return;
+          if (profileError) throw profileError;
+          if (profile) {
+            setFirstInsertion({ name: profile.full_name, date: player.created_at });
+            return;
+          }
+        }
+        setInsertionStatus('Autor de alta no registrado');
+      } catch (error) {
+        if (cancelled) return;
+        console.warn('No se pudo consultar el autor del alta:', error);
+        setInsertionStatus('No se pudo consultar el autor del alta');
+      }
+    };
+    void loadFirstInsertion();
     return () => { cancelled = true; };
-  }, [player.id, userRole]);
+  }, [player.id, player.owner_club_id, player.created_by, player.created_at, canViewInsertionAuthor]);
 
   const headerClubName = formData.club_name || player.club_name;
   const headerNationality = formData.nationality || player.nationality;
   const headerCompetition = formData.league || formData.competition || player.league || player.competition || 'Sin competición';
-  const headerCategory = calculateCategory(formData.birth_year || player.birth_year, formData.birth_date || player.birth_date);
+  const headerCategory = getPlayerCategoryLabel({ birth_year: formData.birth_year || player.birth_year, birth_date: formData.birth_date || player.birth_date, category_id: formData.category_id ?? player.category_id });
   const headerBirthYear = formData.birth_year || player.birth_year;
   const nationalityCode = getNationalityCode(headerNationality);
   const currentClubLogo = useMemo(
@@ -580,7 +694,8 @@ export function PlayerDetail({
           setUploadPhase(phase);
           if (phase === 'error' && detail) setUploadError(detail);
         },
-        player.owner_club_id
+        player.owner_club_id,
+        player.avatar_url
       );
 
       if (publicUrl && onUpdatePlayer) {
@@ -1118,12 +1233,110 @@ export function PlayerDetail({
   };
 
   const handlePrintReport = (mode: 'summary' | 'scouting' | 'data' | 'profile' | 'complete') => {
-    const cleanup = () => document.body.classList.remove('printing-player-report');
     setPrintMode(mode);
     setShowPrintSelector(false);
+    setShowPrintPreview(true);
+  };
+
+  const pdfDocumentLabel = printMode === 'summary' ? 'Resumen ejecutivo'
+    : printMode === 'scouting' ? 'Ficha de identificación'
+    : printMode === 'data' ? 'Datos del jugador'
+    : printMode === 'profile' ? 'Perfil futbolístico'
+    : 'Informe completo';
+
+  // Cabecera grande: solo al inicio del documento.
+  const renderPdfCover = () => {
+    const laterality = getLateralityLabel(printablePlayer.lateralidad, printablePlayer.dominant_foot);
+    const competition = printablePlayer.league || printablePlayer.competition;
+    return (
+      <div className="pdf-cover">
+        <header className="pdf-header">
+          <div className="pdf-brand">
+            <img src={PDF_APP_LOGO} alt="AS Pro Scout" />
+            <div><strong>AS PRO SCOUT</strong><span>Departamento de Scouting</span></div>
+          </div>
+          <div className="pdf-header-meta">
+            <span>{format(new Date(), 'dd/MM/yyyy')}</span>
+            <span className="pdf-confidential">Uso interno · Confidencial</span>
+          </div>
+        </header>
+        <section className="pdf-player-hero">
+          <div className="pdf-player-photo">
+            {printablePlayer.avatar_url ? <StorageImage src={printablePlayer.avatar_url} alt="" /> : <span>{printablePlayer.full_name[0]}</span>}
+          </div>
+          <div className="pdf-player-title">
+            <span className="pdf-section-label">{pdfDocumentLabel}</span>
+            <h2>{getSportName(printablePlayer.first_name, printablePlayer.last_name, printablePlayer.short_name)}</h2>
+            <p className="pdf-player-full-name">{printablePlayer.full_name}</p>
+            <div className="pdf-player-chips">
+              {currentMainPosition && <span>{currentMainPosition}</span>}
+              <span>{getPlayerCategoryLabel(printablePlayer)}</span>
+              {printablePlayer.calculated_age ? <span>{printablePlayer.calculated_age} años</span> : null}
+              {laterality && <span>{laterality}</span>}
+              {printablePlayer.nationality && <span>{printablePlayer.nationality}</span>}
+            </div>
+          </div>
+          <div className="pdf-player-club">
+            <div className="pdf-club-crest">
+              {currentClubLogo ? <StorageImage src={currentClubLogo} alt="" /> : <span>{(printablePlayer.club_name || '?')[0]}</span>}
+            </div>
+            <strong>{printablePlayer.club_name || 'Club no registrado'}</strong>
+            {competition && <small>{competition}</small>}
+            <div className="pdf-status">{PLAYER_STATUS_OPTIONS.find(option => option.value === currentStatus)?.label || currentStatus}</div>
+          </div>
+        </section>
+      </div>
+    );
+  };
+
+  // Cabecera escueta: el navegador la repite en cada hoja impresa; en la primera queda tapada por la portada.
+  const renderPdfRunningHeader = () => (
+    <header className="pdf-running-header">
+      <div className="pdf-running-player">
+        <img className="pdf-running-logo" src={PDF_APP_LOGO} alt="AS Pro Scout" />
+        <div className="pdf-running-photo">
+          {printablePlayer.avatar_url ? <StorageImage src={printablePlayer.avatar_url} alt="" /> : <span>{printablePlayer.full_name[0]}</span>}
+        </div>
+        <div>
+          <strong>{getSportName(printablePlayer.first_name, printablePlayer.last_name, printablePlayer.short_name)}</strong>
+          <small>{printablePlayer.club_name || 'Club no registrado'}{currentMainPosition ? ` · ${currentMainPosition}` : ''}</small>
+        </div>
+        {currentClubLogo && <div className="pdf-running-crest"><StorageImage src={currentClubLogo} alt="" /></div>}
+      </div>
+      <span className="pdf-running-section">{pdfDocumentLabel}</span>
+    </header>
+  );
+
+  // Título de cada bloque, solo necesario en el informe completo.
+  const renderPdfPlayerHero = (label: string) => (
+    printMode === 'complete' ? <div className="pdf-section-heading"><span>{label}</span></div> : null
+  );
+
+  const pdfRow = (content: ReactNode) => <tr><td>{content}</td></tr>;
+  const pdfBreakRow = (content: ReactNode) => <tr className="pdf-new-page"><td>{content}</td></tr>;
+
+  const printPreviewedReport = async () => {
+    const cleanup = () => document.body.classList.remove('printing-player-report');
+    setPreparingPrint(true);
+    try {
+      await waitForReportImages();
+    } finally {
+      setPreparingPrint(false);
+    }
     document.body.classList.add('printing-player-report');
     window.addEventListener('afterprint', cleanup, { once: true });
-    window.setTimeout(() => window.print(), 150);
+    window.print();
+  };
+
+  // Las fotos del informe se descargan del almacenamiento privado; sin esperar, el PDF sale sin ellas.
+  const waitForReportImages = async (timeoutMs = 6000) => {
+    const deadline = Date.now() + timeoutMs;
+    await new Promise(resolve => window.setTimeout(resolve, 150));
+    while (Date.now() < deadline) {
+      const images = Array.from(document.querySelectorAll<HTMLImageElement>('.player-pdf-report img'));
+      if (images.every(image => image.getAttribute('src') && image.complete)) return;
+      await new Promise(resolve => window.setTimeout(resolve, 100));
+    }
   };
 
   const openCareerModal = (entry?: TrajectoryEntry) => {
@@ -1215,6 +1428,72 @@ export function PlayerDetail({
     }
   };
 
+  const runLaPreferenteSync = async () => {
+    setLpSyncing(true);
+    setLpMessage(null);
+    try {
+      const url = await saveLaPreferenteUrl(player.id, lpUrl);
+      if (!url) {
+        setLpLinkedUrl(null);
+        setLpSyncedAt(null);
+        onPlayerPatched?.({ lapreferente_url: null, lapreferente_synced_at: null });
+        setLpMessage({ ok: true, text: 'Enlace eliminado. La trayectoria ya importada se conserva.' });
+        return;
+      }
+      setLpUrl(url);
+      const linkChanged = !!lpLinkedUrl && lpLinkedUrl !== url;
+      if (linkChanged) {
+        const { error } = await supabase.from('player_career_entries').delete().eq('player_id', player.id).like('external_ref', 'lapreferente:%');
+        if (error) throw error;
+      }
+      setLpLinkedUrl(url);
+      // Enlace nuevo o cambiado: se importa la trayectoria completa.
+      const firstSync = linkChanged || !lpSyncedAt;
+      const result = await syncPlayerFromLaPreferente({ id: player.id, lapreferente_url: url, lapreferente_synced_at: firstSync ? null : lpSyncedAt });
+      const { data } = await supabase.from('player_career_entries').select('*').eq('player_id', player.id).order('season', { ascending: false });
+      if (data) setCareerEntries(data.map(mapCareerRow));
+      setLpSyncedAt(result.syncedAt);
+      onPlayerPatched?.({ lapreferente_url: url, lapreferente_synced_at: result.syncedAt });
+      setLpMessage({
+        ok: true,
+        text: result.firstSync
+          ? `Trayectoria importada (${result.inserted + result.updated} temporadas).`
+          : `Temporada ${result.currentSeason} actualizada.`,
+      });
+    } catch (error) {
+      setLpMessage({ ok: false, text: error instanceof Error ? error.message : 'No se pudo actualizar.' });
+    } finally {
+      setLpSyncing(false);
+    }
+  };
+
+  const runFutgalSync = async () => {
+    setFgSyncing(true);
+    setFgMessage(null);
+    try {
+      const url = await saveFutgalUrl(player.id, fgUrl);
+      if (!url) {
+        setFgLinkedUrl(null);
+        setFgSyncedAt(null);
+        setFgStats(null);
+        onPlayerPatched?.({ futgal_url: null, futgal_synced_at: null, futgal_stats: null });
+        setFgMessage({ ok: true, text: 'Enlace de Futgal eliminado.' });
+        return;
+      }
+      setFgUrl(url);
+      setFgLinkedUrl(url);
+      const result = await syncPlayerFromFutgal({ id: player.id, futgal_url: url });
+      setFgStats(result.stats);
+      setFgSyncedAt(result.syncedAt);
+      onPlayerPatched?.({ futgal_url: url, futgal_synced_at: result.syncedAt, futgal_stats: result.stats });
+      setFgMessage({ ok: true, text: `Estadísticas ${result.stats.season} actualizadas (${result.stats.competition}).` });
+    } catch (error) {
+      setFgMessage({ ok: false, text: error instanceof Error ? error.message : 'No se pudo actualizar.' });
+    } finally {
+      setFgSyncing(false);
+    }
+  };
+
   const deleteCareerEntry = async (entry: TrajectoryEntry) => {
     if (!entry.id || !window.confirm(`¿Eliminar la temporada ${entry.season} de ${entry.team}?`)) return;
     const { error } = await supabase.from('player_career_entries').delete().eq('id', entry.id);
@@ -1274,25 +1553,16 @@ export function PlayerDetail({
     <div className="space-y-6 pb-20 animate-in fade-in slide-in-from-right-4 duration-500">
       {/* HEADER FIJO */}
       <div className="sticky top-0 z-30 bg-slate-950/90 backdrop-blur-xl border border-slate-800 rounded-3xl md:rounded-[2.5rem] p-4 md:p-6 shadow-2xl">
-        <div className={cn("absolute right-4 top-4 md:right-6 md:top-6 px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-[0.15em] shadow-sm shrink-0 transition-colors", getStatusColor(currentStatus))}>
-          {PLAYER_STATUS_OPTIONS.find(o => o.value === currentStatus)?.label || currentStatus}
-        </div>
         <div className="flex flex-col gap-4">
-          <div className="flex items-start gap-3 md:gap-6 min-w-0 pr-24 sm:pr-36">
-            <button 
-              onClick={onBack}
-              className="mt-1 p-3 bg-slate-900 border border-slate-800 rounded-2xl text-slate-500 hover:text-white transition-all shadow-inner shrink-0"
-            >
-              <ArrowLeft size={18} />
-            </button>
+          <div className="flex items-start gap-3 md:gap-6 min-w-0">
             <div className="relative group/avatar shrink-0">
               <div
-                className="w-20 h-20 md:w-20 md:h-20 rounded-3xl bg-slate-800 border-2 border-slate-700 flex items-center justify-center font-black text-2xl md:text-3xl text-emerald-500 shadow-2xl overflow-hidden cursor-pointer"
+                className="w-18 h-18 md:w-20 md:h-20 rounded-3xl bg-slate-800 border-2 border-slate-700 flex items-center justify-center font-black text-2xl md:text-3xl text-emerald-500 shadow-2xl overflow-hidden cursor-pointer"
                 onClick={() => uploadPhase === 'idle' && fileInputRef.current?.click()}
                 title="Haz clic para cambiar la foto"
               >
                 {player.avatar_url ? (
-                  <img src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-[center_20%]" />
+                  <StorageImage src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-[center_20%]" />
                 ) : (
                   <span>{player.full_name[0]}</span>
                 )}
@@ -1303,6 +1573,9 @@ export function PlayerDetail({
               <div className={cn("absolute -bottom-1 -right-1 w-6 h-6 rounded-full border-4 border-slate-950 shadow-lg", getTrafficLightColor(currentStatus))} />
             </div>
             <div className="min-w-0 flex-1 overflow-hidden">
+              <div className={cn("w-fit md:absolute md:right-6 md:top-6 px-2.5 py-1 rounded-md text-[9px] font-black uppercase tracking-[0.15em] shadow-sm shrink-0 transition-colors", getStatusColor(currentStatus))}>
+                {PLAYER_STATUS_OPTIONS.find(o => o.value === currentStatus)?.label || currentStatus}
+              </div>
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <h1 className="text-lg sm:text-xl md:text-2xl font-black text-white uppercase tracking-tight break-words">
@@ -1317,17 +1590,11 @@ export function PlayerDetail({
                 <p className="text-sm font-light text-slate-400 italic break-words">
                   {player.full_name}
                 </p>
-                {userRole === 'SUPERADMIN' && firstOpen && (
-                  <p className="text-xs text-amber-300">
-                    Primera apertura: <span className="font-bold">{firstOpen.actor_name}</span>
-                    <span className="text-slate-500"> · {new Date(firstOpen.first_opened_at).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' })}</span>
-                  </p>
-                )}
               </div>
               <p className="hidden sm:flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs sm:text-sm font-bold text-slate-400">
                 {currentClubLogo && (
                   <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900/80 p-1 shadow-md ring-1 ring-white/10" title={headerClubName || 'Club actual'}>
-                    <img src={currentClubLogo} alt={`Escudo de ${headerClubName}`} className="h-full w-full object-contain" />
+                    <StorageImage src={currentClubLogo} alt={`Escudo de ${headerClubName}`} className="h-full w-full object-contain" />
                   </span>
                 )}
                 <span className="text-emerald-500">{headerClubName}</span>
@@ -1336,30 +1603,43 @@ export function PlayerDetail({
                 <span className="mx-2 text-slate-700">·</span>
                 <span>{player.birth_year} ({player.calculated_age} años)</span>
               </p>
-              <div className="flex flex-wrap gap-2 sm:hidden">
-                {currentClubLogo && (
-                  <span className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-slate-950/80 p-1">
-                      <img src={currentClubLogo} alt={`Escudo de ${headerClubName}`} className="h-full w-full object-contain" />
-                    </span>
-                    <span className="text-emerald-400">{headerClubName}</span>
+            </div>
+          </div>
+
+          {canViewInsertionAuthor && (
+            <div className="min-w-0 border-t border-slate-800 pt-3 print:hidden">
+              <p className="break-words text-xs text-amber-300">
+                {firstInsertion ? <>
+                  Alta original: <span className="font-bold">{firstInsertion.name}</span>
+                  <span className="text-slate-500"> · {new Date(firstInsertion.date).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+                </> : insertionStatus}
+              </p>
+            </div>
+          )}
+          <div className="space-y-2 sm:hidden">
+            <div className="flex flex-wrap gap-2">
+              {currentClubLogo && (
+                <span className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10">
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-slate-950/80 p-1">
+                    <StorageImage src={currentClubLogo} alt={`Escudo de ${headerClubName}`} className="h-full w-full object-contain" />
                   </span>
-                )}
-                {!currentClubLogo && headerClubName && (
-                  <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-emerald-400 ring-1 ring-white/10">
-                    {headerClubName}
-                  </span>
-                )}
-                <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 uppercase">
-                  {headerCategory}
+                  <span className="text-emerald-400">{headerClubName}</span>
                 </span>
-                <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10">
-                  {headerBirthYear} ({player.calculated_age} años)
+              )}
+              {!currentClubLogo && headerClubName && (
+                <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-emerald-400 ring-1 ring-white/10">
+                  {headerClubName}
                 </span>
-                <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-300 ring-1 ring-white/10">
-                  {headerCompetition}
-                </span>
-              </div>
+              )}
+              <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 uppercase">
+                {headerCategory}
+              </span>
+              <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10">
+                {headerBirthYear} ({player.calculated_age} años)
+              </span>
+              <span className="inline-flex items-center rounded-xl bg-slate-900/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-300 ring-1 ring-white/10">
+                {headerCompetition}
+              </span>
             </div>
           </div>
 
@@ -1504,6 +1784,55 @@ export function PlayerDetail({
                      <Target size={24} className="text-emerald-500" />
                      <h2 className="text-xl font-black text-white uppercase italic tracking-tighter">Resumen</h2>
                   </div>
+                  {currentSeasonStats && (
+                    <div className="mb-8 rounded-[2rem] border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 via-slate-950/60 to-sky-500/10 p-5 shadow-[0_0_40px_-15px_rgba(16,185,129,0.5)]">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Trophy size={16} className="text-emerald-400" />
+                          <h3 className="text-[11px] font-black uppercase tracking-[0.25em] text-emerald-400">Temporada {currentSeasonStats.season}</h3>
+                          {currentSeasonStats.source === 'futgal' && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-widest text-sky-400">Datos oficiales Futgal</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {currentSeasonStats.teams.map((team, index) => (
+                            <span key={index} className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-[10px] font-bold text-slate-300">
+                              <span className="text-white">{team.club}</span>
+                              {team.letter && <span className="ml-1 rounded bg-slate-800 px-1 text-[9px] text-emerald-400">{team.letter}</span>}
+                              {team.team && <span className="ml-1 text-slate-400">{team.team}</span>}
+                              {team.competition && <span className="text-slate-500"> · {team.competition}</span>}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+                        {[
+                          {
+                            label: 'Partidos',
+                            value: currentSeasonStats.played,
+                            tone: 'text-white',
+                            detail: currentSeasonStats.starts !== null ? `${currentSeasonStats.starts} T - ${currentSeasonStats.subs} S` : '',
+                          },
+                          { label: 'Minutos', value: currentSeasonStats.minutes !== null ? currentSeasonStats.minutes.toLocaleString('es-ES') : 'N/A', tone: 'text-white' },
+                          { label: 'Goles', value: currentSeasonStats.goals ?? 'N/A', tone: 'text-emerald-400', highlight: true },
+                          { label: 'Goles / partido', value: currentSeasonStats.goalsPerMatch, tone: 'text-emerald-300' },
+                        ].map(stat => (
+                          <div key={stat.label} className={cn('flex flex-col items-center justify-center rounded-2xl border bg-slate-950/70 px-2 py-3 text-center', stat.highlight ? 'border-emerald-500/50 shadow-[0_0_20px_-6px_rgba(16,185,129,0.7)]' : 'border-slate-800')}>
+                            <span className={cn('text-2xl font-black italic leading-none tracking-tight', stat.value === 'N/A' ? 'text-slate-500' : stat.tone)}>{stat.value}</span>
+                            {stat.detail && <span className="mt-1 text-[10px] font-black text-sky-300">{stat.detail}</span>}
+                            <span className="mt-1.5 text-[8px] font-black uppercase tracking-widest text-slate-500">{stat.label}</span>
+                          </div>
+                        ))}
+                        <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-800 bg-slate-950/70 px-2 py-3">
+                          <div className="flex items-center gap-2">
+                            <span className="flex items-center gap-1 text-2xl font-black italic leading-none text-amber-400"><span className="inline-block h-4 w-3 rounded-[2px] bg-amber-400" />{currentSeasonStats.yellow}</span>
+                            <span className="flex items-center gap-1 text-2xl font-black italic leading-none text-red-500"><span className="inline-block h-4 w-3 rounded-[2px] bg-red-500" />{currentSeasonStats.red}</span>
+                          </div>
+                          <span className="mt-1.5 text-[8px] font-black uppercase tracking-widest text-slate-500">Tarjetas</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 lg:grid-cols-[0.9fr_1.1fr] gap-8">
                      <div className="space-y-6">
                         <div className="grid grid-cols-2 gap-6">
@@ -1691,7 +2020,7 @@ export function PlayerDetail({
                       <div className="bg-slate-900/40 border border-slate-800/80 rounded-[2.5rem] p-8 flex flex-col md:flex-row gap-8 items-center md:items-start shadow-xl backdrop-blur-sm">
                          <div className="w-48 h-48 rounded-[2rem] bg-slate-800/50 border border-slate-700/50 overflow-hidden shrink-0 shadow-2xl group relative">
                             {player.avatar_url ? (
-                              <img src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%] group-hover:scale-110 transition-transform duration-700" />
+                              <StorageImage src={player.avatar_url} alt="" className="w-full h-full object-cover object-[center_20%] group-hover:scale-110 transition-transform duration-700" />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center text-6xl font-black text-slate-700">{player.full_name[0]}</div>
                             )}
@@ -1706,7 +2035,7 @@ export function PlayerDetail({
                               { label: 'CLUB', value: player.club_name },
                               { label: 'COMPETICIÓN', value: player.league || player.competition || 'No reg.' },
                               { label: 'POSICIÓN', value: player.main_position },
-                              { label: 'LATERALIDAD', value: player.lateralidad || (player.dominant_foot === 'RIGHT' ? 'Diestro' : player.dominant_foot === 'LEFT' ? 'Zurdo' : player.dominant_foot === 'BOTH' ? 'Ambidiestro' : 'Desconocido') },
+                              { label: 'LATERALIDAD', value: getLateralityLabel(player.lateralidad, player.dominant_foot) || 'Desconocido' },
                               { label: 'NACIONALIDAD', value: player.nationality },
                               { label: 'FECHA NACIMIENTO', value: player.birth_date ? (() => { try { const d = new Date(player.birth_date!); return isNaN(d.getTime()) ? player.birth_date : format(d, 'dd/MM/yyyy'); } catch { return player.birth_date; } })() : player.birth_year },
                               { label: 'ALTURA', value: player.approximate_height ? `${player.approximate_height} CM` : '---' },
@@ -1753,21 +2082,91 @@ export function PlayerDetail({
                            </div>
                            <button onClick={() => openCareerModal()} className="flex items-center gap-2 rounded-xl bg-emerald-500 px-3 py-2 text-[9px] font-black uppercase text-slate-950 hover:bg-emerald-400"><Plus size={14} /> Añadir temporada</button>
                         </div>
+                        <div className="mb-6 rounded-2xl border border-slate-800 bg-slate-950/50 p-4 space-y-2">
+                          <p className="text-[9px] font-black uppercase tracking-[0.22em] text-slate-500">La Preferente · actualización automática semanal (lunes)</p>
+                          <div className="flex flex-col gap-2 sm:flex-row">
+                            <input
+                              value={lpUrl}
+                              onChange={event => setLpUrl(event.target.value)}
+                              placeholder="https://www.lapreferente.com/J632126/club/jugador.html"
+                              className="input-base flex-1 text-xs"
+                              aria-label="Enlace de La Preferente"
+                            />
+                            <button
+                              onClick={runLaPreferenteSync}
+                              disabled={lpSyncing || (!lpUrl.trim() && !lpLinkedUrl)}
+                              className="flex items-center justify-center gap-2 rounded-xl bg-sky-500 px-3 py-2 text-[9px] font-black uppercase text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                            >
+                              {lpSyncing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                              {lpSyncing ? 'Actualizando...' : lpLinkedUrl ? 'Actualizar ahora' : 'Vincular e importar'}
+                            </button>
+                            {lpLinkedUrl && (
+                              <a href={lpLinkedUrl} target="_blank" rel="noreferrer" className="flex items-center justify-center rounded-xl border border-slate-800 px-3 py-2 text-slate-400 hover:text-white" title="Abrir ficha en La Preferente"><ExternalLink size={14} /></a>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-500">
+                            {lpSyncedAt
+                              ? `Última actualización: ${format(new Date(lpSyncedAt), "d MMM yyyy, HH:mm", { locale: es })}. Solo se actualiza la temporada actual.`
+                              : 'Pega el enlace de la ficha: la primera vez se importa toda la trayectoria.'}
+                          </p>
+                          {lpMessage && <p className={cn('text-[10px] font-bold', lpMessage.ok ? 'text-emerald-400' : 'text-rose-400')}>{lpMessage.text}</p>}
+                        </div>
+                        <div className="mb-6 rounded-2xl border border-slate-800 bg-slate-950/50 p-4 space-y-2">
+                          <p className="text-[9px] font-black uppercase tracking-[0.22em] text-slate-500">Futgal · estadísticas oficiales de la temporada · actualización automática semanal (lunes)</p>
+                          <div className="flex flex-col gap-2 sm:flex-row">
+                            <input
+                              value={fgUrl}
+                              onChange={event => setFgUrl(event.target.value)}
+                              placeholder="https://www.futgal.es/pnfg/NPcd/NFG_EstadisticasJugador?cod_primaria=5000274&jugador=…&codacta=…"
+                              className="input-base flex-1 text-xs"
+                              aria-label="Enlace de Futgal"
+                            />
+                            <button
+                              onClick={runFutgalSync}
+                              disabled={fgSyncing || (!fgUrl.trim() && !fgLinkedUrl)}
+                              className="flex items-center justify-center gap-2 rounded-xl bg-sky-500 px-3 py-2 text-[9px] font-black uppercase text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                            >
+                              {fgSyncing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                              {fgSyncing ? 'Actualizando...' : fgLinkedUrl ? 'Actualizar ahora' : 'Vincular e importar'}
+                            </button>
+                            {fgLinkedUrl && (
+                              <a href={fgLinkedUrl} target="_blank" rel="noreferrer" className="flex items-center justify-center rounded-xl border border-slate-800 px-3 py-2 text-slate-400 hover:text-white" title="Abrir ficha en Futgal"><ExternalLink size={14} /></a>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-500">
+                            {fgSyncedAt
+                              ? `Última actualización: ${format(new Date(fgSyncedAt), "d MMM yyyy, HH:mm", { locale: es })}. Estos datos son los de la temporada actual en el Resumen y el Informe.`
+                              : 'Pega el enlace de las estadísticas del jugador (se abre pulsando su nombre en un acta de esta temporada; debe llevar «codacta»).'}
+                          </p>
+                          {futgalSeasonOutdated && (
+                            <p className="text-[10px] font-bold text-amber-400">El enlace es de la temporada {fgStats?.season}. Pega uno de un acta de la temporada {currentFootballSeason()} para seguir actualizando.</p>
+                          )}
+                          {fgMessage && <p className={cn('text-[10px] font-bold', fgMessage.ok ? 'text-emerald-400' : 'text-rose-400')}>{fgMessage.text}</p>}
+                        </div>
                         <div className="overflow-x-auto no-scrollbar">
-                           <table className="w-full text-[10px] font-bold text-slate-400">
+                           <table className="w-full table-fixed text-[10px] font-bold text-slate-400">
+                             <colgroup>
+                               <col className="w-[72px]" />
+                               <col />
+                               <col />
+                               <col className="w-[30px]" />
+                               <col className="w-[40px]" />
+                               <col className="w-[32px]" />
+                               <col className="w-[26px]" />
+                               <col className="w-[26px]" />
+                               <col className="w-[30px]" />
+                             </colgroup>
                              <thead>
                                <tr className="bg-slate-950/60 text-emerald-500 border border-slate-800">
-                                 <th className="px-3 py-3 text-left first:rounded-l-xl">TEMP</th>
-                                 <th className="px-3 py-3 text-left">CLUB</th>
-                                 <th className="px-3 py-3 text-left">EQUIPO</th>
-                                 <th className="px-3 py-3 text-left">CATEG</th>
-                                  <th className="px-3 py-3 text-left">COMPETICIÓN</th>
-                                  <th className="px-3 py-3 text-center">PJ</th>
-                                  <th className="px-3 py-3 text-center">MIN</th>
-                                  <th className="px-3 py-3 text-center">GOL</th>
-                                  <th className="px-3 py-3 text-center">TA</th>
-                                  <th className="px-3 py-3 text-center">TR</th>
-                                  <th className="px-3 py-3 text-center last:rounded-r-xl">ACCIONES</th>
+                                 <th className="px-2 py-3 text-left first:rounded-l-xl">TEMP</th>
+                                 <th className="px-2 py-3 text-left">CLUB / EQUIPO</th>
+                                 <th className="px-2 py-3 text-left">CATEG / COMPETICIÓN</th>
+                                 <th className="px-1 py-3 text-center" title="Partidos jugados">PJ</th>
+                                 <th className="px-1 py-3 text-center" title="Minutos">MIN</th>
+                                 <th className="px-1 py-3 text-center" title="Goles">GOL</th>
+                                 <th className="px-1 py-3 text-center" title="Tarjetas amarillas">TA</th>
+                                 <th className="px-1 py-3 text-center" title="Tarjetas rojas">TR</th>
+                                 <th className="px-1 py-3 last:rounded-r-xl" aria-label="Acciones"></th>
                                </tr>
                              </thead>
                              <tbody className="divide-y divide-slate-800/50">
@@ -1776,39 +2175,56 @@ export function PlayerDetail({
                                     <tr
                                       key={t.id || i}
                                       onClick={() => openCareerModal(t)}
-                                      className="hover:bg-slate-800/20 transition-colors cursor-pointer"
+                                      className="align-top hover:bg-slate-800/20 transition-colors cursor-pointer"
                                     >
-                                     <td className="px-3 py-3 whitespace-nowrap">{t.season}</td>
-                                     <td className="px-3 py-3 text-white truncate max-w-[130px]">{t.club_name_snapshot || careerClubs.find(club => club.id === t.club_id)?.name || '—'}</td>
-                                     <td className="px-3 py-3 text-white truncate max-w-[120px]">{t.team}</td>
-                                     <td className="px-3 py-3 truncate max-w-[80px]">{t.category}</td>
-                                      <td className="px-3 py-3 truncate max-w-[110px]">{t.competition || '—'}</td>
-                                      <td className="px-3 py-3 text-center">{t.matches_played}</td>
-                                      <td className="px-3 py-3 text-center">{t.minutes_played ?? t.minutes ?? 0}</td>
-                                      <td className="px-3 py-3 text-center text-emerald-500">{t.goals}</td>
-                                      <td className="px-3 py-3 text-center text-amber-500">{t.yellow_cards}</td>
-                                      <td className="px-3 py-3 text-center text-red-500">{t.red_cards}</td>
-                                      <td className="px-3 py-3">
-                                        <div className="flex justify-center gap-1">
+                                     <td className="px-2 py-2.5 whitespace-nowrap">{t.season}</td>
+                                     <td className="px-2 py-2.5 break-words leading-tight">
+                                       {(() => {
+                                         const shown = careerTeamDisplay(t.team, t.club_name_snapshot || careerClubs.find(club => club.id === t.club_id)?.name || '');
+                                         return <>
+                                           <span className="block text-white">
+                                             {shown.club || '—'}
+                                             {shown.letter && <span className="ml-1 rounded bg-slate-800 px-1 text-[9px] text-emerald-400" title={`Equipo ${shown.letter}`}>{shown.letter}</span>}
+                                           </span>
+                                           {shown.team && <span className="block text-[9px] text-slate-500">{shown.team}</span>}
+                                         </>;
+                                       })()}
+                                     </td>
+                                     <td className="px-2 py-2.5 break-words leading-tight">
+                                       <span className="block">{t.category}</span>
+                                       <span className="block text-[9px] text-slate-500">{t.competition || '—'}</span>
+                                     </td>
+                                     {(() => {
+                                       const available = careerStatAvailability({ ...t, minutes_played: t.minutes_played ?? t.minutes ?? 0 });
+                                       return <>
+                                         <td className="px-1 py-2.5 text-center">{t.matches_played}</td>
+                                         <td className={cn('px-1 py-2.5 text-center', !available.minutes && 'text-[8px] text-slate-600')}>{available.minutes ? (t.minutes_played ?? t.minutes ?? 0).toLocaleString('es-ES') : 'N/A'}</td>
+                                         <td className={cn('px-1 py-2.5 text-center', available.goals ? 'text-emerald-500' : 'text-[8px] text-slate-600')}>{available.goals ? t.goals : 'N/A'}</td>
+                                       </>;
+                                     })()}
+                                     <td className="px-1 py-2.5 text-center text-amber-500">{t.yellow_cards}</td>
+                                     <td className="px-1 py-2.5 text-center text-red-500">{t.red_cards}</td>
+                                     <td className="px-1 py-1.5">
+                                        <div className="flex flex-col items-center">
                                           <button
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               openCareerModal(t);
                                             }}
-                                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-emerald-400"
+                                            className="rounded-lg p-1 text-slate-500 hover:bg-slate-800 hover:text-emerald-400"
                                             title="Editar"
                                           >
-                                            <Edit3 size={13} />
+                                            <Edit3 size={12} />
                                           </button>
                                           <button
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               deleteCareerEntry(t);
                                             }}
-                                            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/10 hover:text-rose-400"
+                                            className="rounded-lg p-1 text-slate-500 hover:bg-rose-500/10 hover:text-rose-400"
                                             title="Eliminar"
                                           >
-                                            <Trash2 size={13} />
+                                            <Trash2 size={12} />
                                           </button>
                                         </div>
                                       </td>
@@ -1816,7 +2232,7 @@ export function PlayerDetail({
                                  ))
                                ) : (
                                  <tr>
-                                    <td colSpan={11} className="px-3 py-16 text-center text-slate-600 italic tracking-widest uppercase text-[9px] font-black">Sin historial registrado</td>
+                                    <td colSpan={9} className="px-3 py-16 text-center text-slate-600 italic tracking-widest uppercase text-[9px] font-black">Sin historial registrado</td>
                                  </tr>
                                )}
                              </tbody>
@@ -2156,12 +2572,13 @@ export function PlayerDetail({
                    </div>
 
                    {/* Bloque Club/Competición */}
-                   <div className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                   <div className="lg:col-span-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                       {renderDataField('Equipo Actual', 'club_name')}
+                      {renderDataField('Categoría / Equipo', 'category_id')}
                       <div className="bg-slate-900/30 border border-slate-800/50 rounded-2xl p-4 space-y-3 relative group">
                         <label className="text-[9px] font-black text-emerald-500 uppercase tracking-widest">Cat. Federativa (Auto)</label>
                         <p className="text-sm font-black text-emerald-400">
-                          {calculateCategory(formData.birth_year || 0, formData.birth_date as string | undefined)}
+                          {getPlayerCategory({ birth_year: formData.birth_year as number | undefined, birth_date: formData.birth_date as string | undefined, category_id: formData.category_id as string | undefined })}
                         </p>
                       </div>
                       {renderDataField('Liga / Competición', 'league')}
@@ -3070,50 +3487,124 @@ export function PlayerDetail({
       )}
 
       {canPrintReport && createPortal((
-        <article className="player-pdf-report" aria-hidden="true">
-          <header className="pdf-header">
+        <div className={cn('player-pdf-preview', showPrintPreview && 'is-open')} role={showPrintPreview ? 'dialog' : undefined} aria-modal={showPrintPreview || undefined}>
+        {showPrintPreview && (
+          <div className="player-pdf-preview-toolbar">
             <div>
-              <p className="pdf-kicker">Departamento de Scouting</p>
-              <h1>{printMode === 'summary' ? 'Resumen' : printMode === 'data' ? 'Datos del jugador' : printMode === 'scouting' ? 'Ficha Scouting' : printMode === 'profile' ? 'Perfil Futbolístico' : 'Informe completo'}</h1>
-              <p className="pdf-date">Generado el {format(new Date(), 'dd/MM/yyyy')}</p>
+              <p className="text-[9px] font-black uppercase tracking-[0.25em] text-emerald-400">Vista previa</p>
+              <p className="text-sm font-black uppercase text-white">{printablePlayer.full_name}</p>
             </div>
-            <div className="pdf-confidential">Uso interno · Confidencial</div>
-          </header>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => { setShowPrintPreview(false); setShowPrintSelector(true); }}
+                className="rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-black uppercase text-slate-300 hover:text-white"
+              >
+                Cambiar informe
+              </button>
+              <button
+                onClick={() => void printPreviewedReport()}
+                disabled={preparingPrint}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-black uppercase text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                <Printer size={14} /> {preparingPrint ? 'Preparando...' : 'Imprimir / PDF'}
+              </button>
+              <button onClick={() => setShowPrintPreview(false)} aria-label="Cerrar vista previa" className="rounded-xl border border-slate-700 bg-slate-900 p-2 text-slate-400 hover:text-white"><XCircle size={18} /></button>
+            </div>
+          </div>
+        )}
+        <article className={cn('player-pdf-report', printMode === 'scouting' && 'pdf-cover-compact')} aria-hidden={!showPrintPreview}>
+          {renderPdfCover()}
+          <table className="pdf-flow">
+          <thead><tr><td>{renderPdfRunningHeader()}</td></tr></thead>
+          <tbody>
 
-          {(printMode === 'summary' || printMode === 'complete') && (
+          {(printMode === 'summary' || printMode === 'complete') && pdfRow(
             <section className="pdf-mode-page">
-              <div className="pdf-player-hero">
-                <div className="pdf-player-photo">{printablePlayer.avatar_url ? <img src={printablePlayer.avatar_url} alt="" /> : <span>{printablePlayer.full_name[0]}</span>}</div>
-                <div className="pdf-player-title"><span className="pdf-section-label">Resumen ejecutivo</span><h2>{getSportName(printablePlayer.first_name, printablePlayer.last_name, printablePlayer.short_name)}</h2><p className="pdf-player-full-name">{printablePlayer.full_name}</p><p>{printablePlayer.club_name || 'Club no registrado'} · {currentMainPosition}</p></div>
-                <div className="pdf-status"><span>Estado actual</span><strong>{PLAYER_STATUS_OPTIONS.find(option => option.value === currentStatus)?.label || currentStatus}</strong></div>
+              {renderPdfPlayerHero('Resumen ejecutivo')}
+
+              <div className="pdf-season">
+                <div className="pdf-season-head">
+                  <span>{currentSeasonStats ? `Temporada ${currentSeasonStats.season}` : 'Estadísticas de temporada'}</span>
+                  {currentSeasonStats && (
+                    <small>{currentSeasonStats.teams.map(team => [team.club, team.letter, team.team].filter(Boolean).join(' ') + (team.competition ? ` · ${team.competition}` : '')).join('  |  ')}</small>
+                  )}
+                </div>
+                {currentSeasonStats ? (
+                  <div className="pdf-season-stats">
+                    <div><strong>{currentSeasonStats.played}</strong><span>Partidos</span>{currentSeasonStats.starts !== null && <em>{currentSeasonStats.starts} T · {currentSeasonStats.subs} S</em>}</div>
+                    <div><strong>{currentSeasonStats.minutes !== null ? currentSeasonStats.minutes.toLocaleString('es-ES') : 'N/A'}</strong><span>Minutos</span></div>
+                    <div className="is-highlight"><strong>{currentSeasonStats.goals ?? 'N/A'}</strong><span>Goles</span></div>
+                    <div><strong>{currentSeasonStats.goalsPerMatch}</strong><span>Goles / partido</span></div>
+                    <div><strong className="pdf-cards"><i className="is-yellow" />{currentSeasonStats.yellow}<i className="is-red" />{currentSeasonStats.red}</strong><span>Tarjetas</span></div>
+                  </div>
+                ) : (
+                  <p className="pdf-empty">Sin estadísticas de temporada registradas en la trayectoria.</p>
+                )}
               </div>
-              <div className="pdf-summary-grid">
-                {[
-                  ['Por qué nos interesa', printablePlayer.why_interested],
-                  ['Fortaleza principal', printablePlayer.main_strength],
-                  ['Debilidad principal', printablePlayer.main_doubt],
-                  ['Talento diferencial', printablePlayer.differential_talent],
-                  ['Encaje en el club', formatClubFitDisplay(printablePlayer)],
-                  ['Próximo paso', printablePlayer.next_step],
-                ].map(([label, value]) => <div className="pdf-analysis" key={label as string}><span>{label}</span><p>{value || 'Sin información registrada.'}</p></div>)}
+
+              <div className="pdf-summary-scores">
+                <div className="pdf-score-card">
+                  <span className="pdf-score-title">Valoración global</span>
+                  {([
+                    ['Físico', printablePlayer.rating_physical], ['Técnica', printablePlayer.rating_technical],
+                    ['Táctica', printablePlayer.rating_tactical], ['Cognitivas', printablePlayer.rating_mental],
+                    ['Potencial', printablePlayer.rating_potential],
+                  ] as const).map(([label, raw]) => {
+                    const value = Number(raw) || 0;
+                    return (
+                      <div className="pdf-score-row" key={label}>
+                        <span>{label}</span>
+                        <div className="pdf-rating-track"><i style={{ width: `${Math.min(100, value * 20)}%` }} /></div>
+                        <strong>{value ? formatRating(value) : '—'}</strong>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="pdf-score-card pdf-fit-card">
+                  <span className="pdf-score-title">Encaje en el club</span>
+                  <div className="pdf-fit-value"><strong>{printablePlayer.rating_club_fit != null ? formatRating(printablePlayer.rating_club_fit) : '—'}</strong><small>/5.0</small></div>
+                  <div className="pdf-rating-track"><i style={{ width: `${Math.max(0, Math.min(100, (Number(printablePlayer.rating_club_fit) || 0) * 20))}%` }} /></div>
+                  <p>{formatClubFitDisplay(printablePlayer) || 'Sin valorar'}</p>
+                </div>
+                <div className="pdf-score-card pdf-decision-card">
+                  <div><span className="pdf-score-title">Riesgo de captación</span><strong className="pdf-risk-value">{getRiskLabel(printablePlayer.risk_level).label}</strong></div>
+                  <div><span className="pdf-score-title">Próximo paso</span><strong className="pdf-next-step">{latestReportSummary.nextStep || 'Observación'}</strong></div>
+                </div>
               </div>
-              <div className="pdf-list-columns">
-                <div><span>Fortalezas</span><ul>{(printablePlayer.strengths || []).length ? printablePlayer.strengths?.map((item, index) => <li key={index}>{item}</li>) : <li>Sin fortalezas registradas.</li>}</ul></div>
-                <div><span>Debilidades</span><ul>{(printablePlayer.weaknesses || []).length ? printablePlayer.weaknesses?.map((item, index) => <li key={index}>{item}</li>) : <li>Sin debilidades registradas.</li>}</ul></div>
-                <div className="pdf-risk-box"><span>Riesgo de captación</span><strong>{getRiskLabel(printablePlayer.risk_level).label}</strong></div>
+
+              <div className="pdf-list-columns pdf-summary-lists">
+                <div className="is-strength"><span>Fortalezas</span><ul>{latestReportSummary.strengthsList.length ? latestReportSummary.strengthsList.map((item, index) => <li key={index}>{item}</li>) : <li>Sin fortalezas registradas.</li>}</ul></div>
+                <div className="is-weakness"><span>Debilidades</span><ul>{latestReportSummary.weaknessesList.length ? latestReportSummary.weaknessesList.map((item, index) => <li key={index}>{item}</li>) : <li>Sin debilidades registradas.</li>}</ul></div>
               </div>
+
+              <div className="pdf-summary-grid pdf-summary-texts">
+                <div className="pdf-analysis"><span>¿Por qué nos interesa?</span><p>{whyInterestedDisplayItems.length ? whyInterestedDisplayItems.join('\n\n') : 'Sin texto vinculado en informes todavía.'}</p></div>
+                <div className="pdf-analysis is-talent"><span>Talento diferencial</span><p>{differentialTalentDisplayItems.length ? differentialTalentDisplayItems.join('\n\n') : 'Sin evidencia registrada en informes.'}</p></div>
+              </div>
+
+              {fieldNotes.length > 0 && (
+                <div className="pdf-field-notes">
+                  <span className="pdf-score-title">Notas de campo</span>
+                  {fieldNotes.slice(0, 3).map(note => (
+                    <div className="pdf-field-note" key={note.id}>
+                      <p>“{note.text}”</p>
+                      <small>{note.score ? `Nota ${note.score}` : 'Sin nota'} · {note.date ? format(new Date(note.date), 'dd/MM/yyyy') : 'S/F'}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 
-          {printMode === 'data' && (
+          {printMode === 'data' && pdfRow(
             <section className="pdf-mode-page">
-              <div className="pdf-characteristics-title"><div><span>Registro</span><h3>Datos del jugador</h3></div><small>Información completa</small></div>
+              {renderPdfPlayerHero('Datos del jugador')}
               <div className="pdf-full-data-grid">
                 {[
                   ['Nombre', printablePlayer.first_name], ['Apellidos', printablePlayer.last_name], ['Nombre completo', printablePlayer.full_name], ['Nombre corto', displaySportName],
                   ['Nacionalidad', printablePlayer.nationality], ['Lugar de nacimiento', printablePlayer.birth_place], ['Fecha nacimiento', printablePlayer.birth_date], ['Año nacimiento', printablePlayer.birth_year],
                   ['Club', printablePlayer.club_name], ['Competición', printablePlayer.league || printablePlayer.competition], ['Posición principal', currentMainPosition], ['Posiciones secundarias', currentSecondaryPositions.join(', ')],
-                  ['Lateralidad', printablePlayer.lateralidad || printablePlayer.dominant_foot], ['Altura', printablePlayer.approximate_height ? `${printablePlayer.approximate_height} cm` : ''], ['Peso', printablePlayer.weight_kg ? `${printablePlayer.weight_kg} kg` : ''], ['Dorsal', printablePlayer.usual_number],
+                  ['Lateralidad', getLateralityLabel(printablePlayer.lateralidad, printablePlayer.dominant_foot)], ['Altura', printablePlayer.approximate_height ? `${printablePlayer.approximate_height} cm` : ''], ['Peso', printablePlayer.weight_kg ? `${printablePlayer.weight_kg} kg` : ''], ['Dorsal', printablePlayer.usual_number],
                   ['Agente', printablePlayer.agent_name], ['Pasaporte', printablePlayer.passport], ['Fuente', printablePlayer.info_source || printablePlayer.source], ['Zona', printablePlayer.area],
                   ['Contacto propio', printablePlayer.contact_own], ['Contacto tutor', printablePlayer.contact_tutor1], ['Rol tutor', printablePlayer.contact_tutor1_role], ['Otro contacto', printablePlayer.contact_other],
                 ].map(([label, value]) => <div key={label as string}><span>{label}</span><strong>{value || '—'}</strong></div>)}
@@ -3122,23 +3613,9 @@ export function PlayerDetail({
             </section>
           )}
 
-          {(printMode === 'scouting' || printMode === 'complete') && (
-          <div className={cn('pdf-mode-page pdf-scouting-page', printMode === 'complete' && 'pdf-new-page')}>
-          <section className="pdf-player-hero">
-            <div className="pdf-player-photo">
-              {printablePlayer.avatar_url ? <img src={printablePlayer.avatar_url} alt="" /> : <span>{printablePlayer.full_name[0]}</span>}
-            </div>
-            <div className="pdf-player-title">
-              <span className="pdf-section-label">Ficha de identificación</span>
-              <h2>{getSportName(printablePlayer.first_name, printablePlayer.last_name, printablePlayer.short_name)}</h2>
-              <p className="pdf-player-full-name">{printablePlayer.full_name}</p>
-              <p>{printablePlayer.club_name || 'Club no registrado'} · {currentMainPosition} · {calculateCategory(printablePlayer.birth_year, printablePlayer.birth_date)}</p>
-            </div>
-            <div className="pdf-status">
-              <span>Estado actual</span>
-              <strong>{PLAYER_STATUS_OPTIONS.find(option => option.value === currentStatus)?.label || currentStatus}</strong>
-            </div>
-          </section>
+          {(printMode === 'scouting' || printMode === 'complete') && (printMode === 'complete' ? pdfBreakRow : pdfRow)(
+          <div className="pdf-mode-page pdf-scouting-page">
+          {renderPdfPlayerHero('Ficha de identificación')}
 
           <section className="pdf-top-grid">
             <div className="pdf-card pdf-data-card">
@@ -3150,7 +3627,7 @@ export function PlayerDetail({
                   ['Nacimiento', printablePlayer.birth_date || printablePlayer.birth_year],
                   ['Edad', printablePlayer.calculated_age ? `${printablePlayer.calculated_age} años` : '—'],
                   ['Nacionalidad', printablePlayer.nationality],
-                  ['Lateralidad', printablePlayer.lateralidad || printablePlayer.dominant_foot],
+                  ['Lateralidad', getLateralityLabel(printablePlayer.lateralidad, printablePlayer.dominant_foot)],
                   ['Altura', printablePlayer.approximate_height ? `${printablePlayer.approximate_height} cm` : '—'],
                   ['Peso', printablePlayer.weight_kg ? `${printablePlayer.weight_kg} kg` : '—'],
                 ].map(([label, value]) => (
@@ -3250,15 +3727,15 @@ export function PlayerDetail({
           </div>
           )}
 
-          {printMode === 'complete' && (
-            <section className="pdf-mode-page pdf-new-page">
-              <div className="pdf-characteristics-title"><div><span>Registro</span><h3>Datos del jugador</h3></div><small>Información completa</small></div>
+          {printMode === 'complete' && pdfBreakRow(
+            <section className="pdf-mode-page">
+              {renderPdfPlayerHero('Datos del jugador')}
               <div className="pdf-full-data-grid">
                 {[
                   ['Nombre', printablePlayer.first_name], ['Apellidos', printablePlayer.last_name], ['Nombre completo', printablePlayer.full_name], ['Nombre corto', displaySportName],
                   ['Nacionalidad', printablePlayer.nationality], ['Lugar de nacimiento', printablePlayer.birth_place], ['Fecha nacimiento', printablePlayer.birth_date], ['Año nacimiento', printablePlayer.birth_year],
                   ['Club', printablePlayer.club_name], ['Competición', printablePlayer.league || printablePlayer.competition], ['Posición principal', currentMainPosition], ['Posiciones secundarias', currentSecondaryPositions.join(', ')],
-                  ['Lateralidad', printablePlayer.lateralidad || printablePlayer.dominant_foot], ['Altura', printablePlayer.approximate_height ? `${printablePlayer.approximate_height} cm` : ''], ['Peso', printablePlayer.weight_kg ? `${printablePlayer.weight_kg} kg` : ''], ['Dorsal', printablePlayer.usual_number],
+                  ['Lateralidad', getLateralityLabel(printablePlayer.lateralidad, printablePlayer.dominant_foot)], ['Altura', printablePlayer.approximate_height ? `${printablePlayer.approximate_height} cm` : ''], ['Peso', printablePlayer.weight_kg ? `${printablePlayer.weight_kg} kg` : ''], ['Dorsal', printablePlayer.usual_number],
                   ['Agente', printablePlayer.agent_name], ['Pasaporte', printablePlayer.passport], ['Fuente', printablePlayer.info_source || printablePlayer.source], ['Zona', printablePlayer.area],
                   ['Contacto propio', printablePlayer.contact_own], ['Contacto tutor', printablePlayer.contact_tutor1], ['Rol tutor', printablePlayer.contact_tutor1_role], ['Otro contacto', printablePlayer.contact_other],
                 ].map(([label, value]) => <div key={label as string}><span>{label}</span><strong>{value || '—'}</strong></div>)}
@@ -3267,9 +3744,9 @@ export function PlayerDetail({
             </section>
           )}
 
-          {(printMode === 'profile' || printMode === 'complete') && (
-            <section className={cn('pdf-mode-page', printMode === 'complete' && 'pdf-new-page')}>
-              <div className="pdf-characteristics-title"><div><span>Perfil futbolístico</span><h3>Análisis del jugador</h3></div><small>Valoración global y cualitativa</small></div>
+          {(printMode === 'profile' || printMode === 'complete') && (printMode === 'complete' ? pdfBreakRow : pdfRow)(
+            <section className="pdf-mode-page">
+              {renderPdfPlayerHero('Perfil futbolístico')}
               <div className="pdf-profile-ratings">
                 {[
                   ['Físico', printablePlayer.rating_physical], ['Técnica', printablePlayer.rating_technical],
@@ -3294,11 +3771,15 @@ export function PlayerDetail({
             </section>
           )}
 
+          </tbody>
+          </table>
+
           <footer className="pdf-footer">
-            <span>{printablePlayer.full_name} · {printMode === 'complete' ? 'Informe completo' : 'Documento de scouting'}</span>
-            <span>Documento confidencial</span>
+            <span className="pdf-footer-brand"><img src={PDF_APP_LOGO} alt="" />AS Pro Scout · {printablePlayer.full_name}</span>
+            <span>Documento confidencial · {format(new Date(), 'dd/MM/yyyy')}</span>
           </footer>
         </article>
+        </div>
       ), document.body)}
 
 

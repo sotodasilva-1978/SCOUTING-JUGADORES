@@ -5,6 +5,7 @@
 // service key. Solo usa la API REST de Supabase, así que no cuesta nada extra.
 // La copia es un único JSON autosuficiente: datos + fotos/escudos que usan.
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { parseStorageReference } from './storageRefs';
 
 export const BACKUP_FORMAT = 'as-pro-scout-backup';
 export const BACKUP_VERSION = 1;
@@ -63,7 +64,9 @@ async function fetchAll(
   const rows: Row[] = [];
   let ordered = true;
   for (let from = 0; ; from += PAGE_SIZE) {
-    let q: any = sb.from(table).select('*');
+    let q: any = sb.from(table).select(table === 'clubs'
+      ? 'id,name,current_season,logo_url,location,province,autonomous_community,country,ref_code,ref_seq,created_at,updated_at'
+      : '*');
     if (filter) q = filter(q);
     if (ordered) q = q.order('id', { ascending: true });
     const { data, error } = await q.range(from, from + PAGE_SIZE - 1);
@@ -99,8 +102,6 @@ const dedupeById = (rows: Row[]) => {
 const pluck = (rows: Row[], col: string) => rows.map(r => r[col]).filter(Boolean) as string[];
 
 // ── Archivos de Storage (fotos de jugadores, escudos, fondos) ───────────────
-const STORAGE_URL_RE = /\/storage\/v1\/object\/(?:public|sign|authenticated)\/([^/?#]+)\/([^?#]+)/;
-
 // Recorre todos los textos de la copia buscando enlaces a Storage.
 // Devuelve "bucket/ruta" → un enlace con el que descargarlo.
 function storageRefs(tables: Record<string, Row[]>): Map<string, string> {
@@ -109,8 +110,8 @@ function storageRefs(tables: Record<string, Row[]>): Map<string, string> {
     for (const row of rows) {
       for (const v of Object.values(row)) {
         if (typeof v !== 'string') continue;
-        const m = v.match(STORAGE_URL_RE);
-        if (m) refs.set(`${m[1]}/${decodeURIComponent(m[2])}`, v);
+        const reference = parseStorageReference(v);
+        if (reference) refs.set(`${reference.bucket}/${reference.path}`, v);
       }
     }
   }
@@ -137,20 +138,12 @@ async function downloadFiles(sb: SupabaseClient, tables: Record<string, Row[]>, 
   const files: NonNullable<BackupFile['files']> = {};
   const refs = [...storageRefs(tables)];
   for (let i = 0; i < refs.length; i++) {
-    const [ref, url] = refs[i];
+    const [ref] = refs[i];
     onProgress(`Copiando fotos y escudos (${i + 1}/${refs.length})...`);
-    let blob: Blob | null = null;
-    try {
-      const res = await fetch(url);              // enlace público o firmado
-      if (res.ok) blob = await res.blob();
-    } catch { /* se intenta por la API */ }
-    if (!blob) {
-      const [bucket, path] = splitRef(ref);
-      const { data } = await sb.storage.from(bucket).download(path);
-      blob = data;
-    }
+    const [bucket, path] = splitRef(ref);
+    const { data: blob, error } = await sb.storage.from(bucket).download(path);
     if (blob) files[ref] = { type: blob.type || 'application/octet-stream', data: toBase64(await blob.arrayBuffer()) };
-    else warnings.push(`No se pudo copiar el archivo ${ref}`);
+    else warnings.push(`No se pudo copiar el archivo ${ref}: ${error?.message || 'sin datos'}`);
   }
   return files;
 }
@@ -188,6 +181,7 @@ export async function createBackup(
 
     await safe('profiles', () => fetchAll(sb, 'profiles', q => q.eq('club_id', cid)));
     await safe('rating_weights', () => fetchAll(sb, 'rating_weights', q => q.eq('club_id', cid)));
+    await safe('categories', () => fetchAll(sb, 'categories', q => q.eq('club_id', cid)));
     await safe('client_club_visibility', () => fetchAll(sb, 'client_club_visibility', q => q.eq('client_id', cid)));
     await safe('players', () => fetchAll(sb, 'players', q => q.eq('owner_club_id', cid)));
     const playerIds = pluck(tables.players || [], 'id');
@@ -213,7 +207,7 @@ export async function createBackup(
       ...pluck(tables.player_career_entries || [], 'club_id'),
       ...pluck(tables.client_club_visibility || [], 'club_id'),
     ]));
-    await safe('teams', () => fetchByIds(sb, 'teams', 'id', pluck(tables.players || [], 'current_team_id')));
+    await safe('teams', () => fetchAll(sb, 'teams', q => q.eq('owner_club_id', cid)));
   }
 
   const files = opts.includeFiles === false ? undefined : await downloadFiles(sb, tables, warnings, onProgress);

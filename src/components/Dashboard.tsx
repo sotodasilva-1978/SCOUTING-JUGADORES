@@ -2,24 +2,29 @@ import { memo, useMemo } from 'react';
 import { motion } from 'motion/react';
 import {
   Star, Video, Calendar, ArrowUpRight,
-  Users, ClipboardList, Play
+  Users, ClipboardList, Play, Shield, Binoculars
 } from 'lucide-react';
 import { Player, Match, Report, Video as VideoType, Client } from '../types';
-import { cn, formatRating, calculateCategory } from '../lib/utils';
+import { cn, formatRating } from '../lib/utils';
+import { isOwnPlayer, type PlayerOwnership } from '../lib/ownPlayers';
+import { getPlayerCategory } from '../lib/playerCategory';
 import { format } from 'date-fns';
 import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import clubCrest from '../assets/udosantamarina.png';
+import defaultBackground from '../../assets/COTOGRANDE.jpg';
+import { StorageImage, useStorageAsset } from './StorageImage';
 
 interface DashboardProps {
   onSelectPlayer: (player: Player) => void;
   onSelectMatch: (match: Match) => void;
   onTabChange: (tab: string) => void;
-  onNavigatePlayers: (statusFilter?: string) => void;
+  onNavigatePlayers: (statusFilter?: string, ownership?: PlayerOwnership) => void;
   players: Player[];
   matches: Match[];
   reports: Report[];
   videos: VideoType[];
   client?: Client | null;
+  ownClubNames?: string[];
 }
 
 const ScoutSummaryCard = memo(({ players }: { players: Player[] }) => {
@@ -49,7 +54,7 @@ const ScoutSummaryCard = memo(({ players }: { players: Player[] }) => {
     };
     players.forEach(p => {
       if (!p) return;
-      const cat = calculateCategory(p.birth_year, p.birth_date);
+      const cat = getPlayerCategory(p);
       if (dist[cat] !== undefined) dist[cat]++;
       else dist['SIN REGISTRO']++;
     });
@@ -199,25 +204,29 @@ export const Dashboard = memo(function Dashboard({
   matches,
   reports,
   videos,
-  client
+  client,
+  ownClubNames = [],
 }: DashboardProps) {
-
+  const backgroundUrl = useStorageAsset(client?.background_image_url || defaultBackground);
+  const ownPlayers = useMemo(() => players.filter(p => p && isOwnPlayer(p, ownClubNames)), [players, ownClubNames]);
+  const externalPlayers = useMemo(() => players.filter(p => p && !isOwnPlayer(p, ownClubNames)), [players, ownClubNames]);
+  const chartPlayers = useMemo(() => externalPlayers.filter(p => !['SIGNED', 'FICHADO'].includes((p.status || '').toUpperCase())), [externalPlayers]);
   const stats = useMemo(() => [
     {
-      label: 'Total Players',
-      value: players.length,
+      label: 'Jugadores Externos',
+      value: externalPlayers.length,
       icon: Users,
       color: 'text-white',
       bgColor: 'bg-emerald-500',
-      onClick: () => onNavigatePlayers(),
+      onClick: () => onNavigatePlayers(undefined, 'EXTERNAL'),
     },
     {
       label: 'En Seguimiento',
-      value: players.filter(p => !['DISCARDED', 'SIGNED'].includes(p.status || '')).length,
+      value: externalPlayers.filter(p => !['DISCARDED', 'SIGNED'].includes(p.status || '')).length,
       icon: Users,
       color: 'text-blue-500',
       bgColor: 'bg-blue-500/10',
-      onClick: () => onNavigatePlayers('TRACKING'),
+      onClick: () => onNavigatePlayers('TRACKING', 'EXTERNAL'),
     },
     {
       label: 'Partidos',
@@ -237,19 +246,19 @@ export const Dashboard = memo(function Dashboard({
     },
     {
       label: 'Prioritarios',
-      value: players.filter(p => p.status === 'PRIORITY').length,
+      value: externalPlayers.filter(p => p.status === 'PRIORITY').length,
       icon: Star,
       color: 'text-purple-500',
       bgColor: 'bg-purple-500/10',
-      onClick: () => onNavigatePlayers('PRIORITY'),
+      onClick: () => onNavigatePlayers('PRIORITY', 'EXTERNAL'),
     },
-  ], [players, matches, reports, onTabChange, onNavigatePlayers]);
+  ], [externalPlayers, matches, reports, onTabChange, onNavigatePlayers]);
 
   const topPlayers = useMemo(() => 
-    [...players]
+    [...externalPlayers]
       .sort((a,b) => (b.global_rating || 0) - (a.global_rating || 0))
       .slice(0, 4)
-  , [players]);
+  , [externalPlayers]);
 
   const recentMatches = useMemo(() => matches.slice(0, 4), [matches]);
   const recentReports = useMemo(() => reports.slice(0, 4), [reports]);
@@ -257,7 +266,7 @@ export const Dashboard = memo(function Dashboard({
 
   return (
     <div className="space-y-10 animate-in fade-in duration-1000 pb-20">
-      <div className="relative flex flex-row items-center justify-between gap-4 px-6 py-6 mb-2 rounded-2xl overflow-hidden" style={{ minHeight: '140px', backgroundImage: `url("${client?.background_image_url || 'https://xkjzgknmeqmpxoophcka.supabase.co/storage/v1/object/public/imagenes-ayuda/COTOGRANDE.jpg'}")`, backgroundSize: 'cover', backgroundPosition: 'center' }}>
+      <div className="relative flex flex-row items-center justify-between gap-4 px-6 py-6 mb-2 rounded-2xl overflow-hidden" style={{ minHeight: '140px', backgroundImage: backgroundUrl ? `url("${backgroundUrl}")` : undefined, backgroundSize: 'cover', backgroundPosition: 'center' }}>
         <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/70 to-slate-950/40 rounded-2xl"></div>
         <motion.div
            initial={{ opacity: 0, scale: 0.95 }}
@@ -276,7 +285,7 @@ export const Dashboard = memo(function Dashboard({
         </motion.div>
 
         <div className="flex items-center shrink-0 relative z-10">
-          <img
+          <StorageImage
             src={client?.logo_url || clubCrest}
             alt={client?.name || 'Escudo del club'}
             className="h-16 w-16 sm:h-24 sm:w-24 md:h-32 md:w-32 object-contain drop-shadow-2xl shrink-0"
@@ -285,6 +294,34 @@ export const Dashboard = memo(function Dashboard({
           />
         </div>
       </div>
+
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {[
+          { key: 'OWN' as const, label: 'Jugadores propios', hint: 'Plantilla del club', count: ownPlayers.length, icon: Shield, accent: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30 hover:border-emerald-400/60' },
+          { key: 'EXTERNAL' as const, label: 'Jugadores externos', hint: 'Scouting y seguimiento', count: externalPlayers.length, icon: Binoculars, accent: 'text-sky-400 bg-sky-500/10 border-sky-500/30 hover:border-sky-400/60' },
+        ].map(btn => (
+          <button
+            key={btn.key}
+            type="button"
+            onClick={() => onNavigatePlayers(undefined, btn.key)}
+            className={cn("flex items-center justify-between gap-4 p-5 rounded-3xl border transition-all active:scale-[0.98] text-left", btn.accent)}
+          >
+            <span className="flex items-center gap-4 min-w-0">
+              <span className="w-11 h-11 rounded-2xl bg-slate-950/60 flex items-center justify-center shrink-0">
+                <btn.icon size={20} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm md:text-base font-black uppercase tracking-widest text-white">{btn.label}</span>
+                <span className="block text-[10px] font-bold uppercase tracking-widest text-slate-500">{btn.hint}</span>
+              </span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-3xl font-black italic tabular-nums text-white">{btn.count}</span>
+              <ArrowUpRight size={18} />
+            </span>
+          </button>
+        ))}
+      </section>
 
       <section className="grid grid-cols-2 md:grid-cols-5 gap-4">
         {stats.map((stat, i) => (
@@ -307,7 +344,7 @@ export const Dashboard = memo(function Dashboard({
         ))}
       </section>
 
-      <ScoutSummaryCard players={players} />
+      <ScoutSummaryCard players={chartPlayers} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 md:gap-10">
         <div className="lg:col-span-8 space-y-10">
@@ -334,7 +371,7 @@ export const Dashboard = memo(function Dashboard({
                     <div className="flex items-center gap-3 mb-4">
                       <div className="w-10 h-10 rounded-xl bg-slate-950 border border-slate-800 group-hover:border-amber-500/50 transition-colors flex items-center justify-center font-black text-amber-500 italic shrink-0 overflow-hidden">
                         {player?.avatar_url
-                          ? <img src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-top" />
+                          ? <StorageImage src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-top" />
                           : 'AS'}
                       </div>
                       <div className="min-w-0">
@@ -424,7 +461,7 @@ export const Dashboard = memo(function Dashboard({
                   <div className="flex flex-col items-center gap-1 shrink-0">
                     <div className="w-12 h-12 rounded-2xl bg-slate-950 border border-slate-800 group-hover:border-blue-500/50 transition-colors shadow-inner overflow-hidden flex items-center justify-center font-black text-blue-500 text-lg">
                       {player.avatar_url
-                        ? <img src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-top" />
+                        ? <StorageImage src={player.avatar_url} alt={player.full_name} className="w-full h-full object-cover object-top" />
                         : 'AS'}
                     </div>
                     <span className="text-base font-black text-blue-500 italic tabular-nums leading-none">

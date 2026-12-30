@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, ChangeEvent } from 'react';
 import { ArrowLeft, Shield, MapPin, Users, Save, Upload, Loader2, X, Trash2, AlertTriangle } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { StorageImage } from './StorageImage';
+import { parseStorageReference, storageReference } from '../lib/storageRefs';
 import { findOrCreateClub, normalizeClubName } from '../lib/clubs';
 import { calculateCategory } from '../lib/utils';
 import { resolveProvinceAndCommunity } from '../lib/geo';
-import imageCompression from 'browser-image-compression';
+import { compressClubLogo } from '../lib/clubLogo';
 
 type CategoryStat = { id: string; count: number };
 
@@ -23,12 +25,16 @@ interface Props {
   onBack: () => void;
   onViewPlayers: (clubName: string, category?: string) => void;
   ownerClubId?: string | null;
+  canDelete?: boolean;
 }
 
-export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Props) {
+export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId, canDelete = false }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [compressing, setCompressing] = useState(false);
+  const [logoPhase, setLogoPhase] = useState<'idle' | 'compressing' | 'uploading'>('idle');
+  const [logoError, setLogoError] = useState('');
+  const compressing = logoPhase !== 'idle';
+  const logoUploadPending = useRef(false);
 
   const [clubId, setClubId] = useState<string | null>(null);
   const [name, setName] = useState(clubName);
@@ -143,9 +149,13 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
 
   const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    setCompressing(true);
+    if (!file || logoUploadPending.current) return;
+    logoUploadPending.current = true;
+    setLogoError('');
+    setLogoPhase('compressing');
     try {
+      const compressed = await compressClubLogo(file);
+      setLogoPhase('uploading');
       let resolvedClubId = clubId;
 
       // El ID permite usar siempre el mismo objeto de Storage para este club.
@@ -162,31 +172,23 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
         setClubId(club.id);
       }
 
-      // Comprimir manteniendo PNG para preservar transparencia de escudos
-      const compressed = await imageCompression(file, {
-        maxSizeMB: 0.08,
-        maxWidthOrHeight: 300,
-        useWebWorker: true,
-        initialQuality: 0.85,
-        fileType: 'image/png',
-      });
-
       // Subir a Supabase Storage (bucket club-logos)
-      const path = `${resolvedClubId}.png`;
+      const existingLogo = logoUrl ? parseStorageReference(logoUrl, import.meta.env.VITE_SUPABASE_URL) : null;
+      const path = existingLogo?.bucket === 'club-logos' && (
+        existingLogo.path === `${resolvedClubId}.png`
+        || new RegExp(`^${resolvedClubId}-[0-9]+[.]png$`).test(existingLogo.path)
+      ) ? existingLogo.path : `${resolvedClubId}.png`;
       const { error } = await supabase.storage
         .from('club-logos')
         .upload(path, compressed, {
           upsert: true,
           contentType: 'image/png',
-          cacheControl: '3600',
+          cacheControl: '0',
         });
 
       if (error) throw error;
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('club-logos')
-        .getPublicUrl(path);
-      const nextLogoUrl = `${publicUrl}?t=${Date.now()}`;
+      const nextLogoUrl = storageReference('club-logos', path, crypto.randomUUID());
       const { error: updateError } = await supabase
         .from('clubs')
         .update({
@@ -197,35 +199,25 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
 
       if (updateError) throw updateError;
 
-      // Limpia el archivo legado con nombre fechado tras migrar al nombre estable.
-      const storageMarker = '/storage/v1/object/public/club-logos/';
-      const oldPath = logoUrl?.split(storageMarker)[1]?.split('?')[0];
-      if (oldPath && oldPath !== path) {
-        const { error: removeError } = await supabase.storage
-          .from('club-logos')
-          .remove([decodeURIComponent(oldPath)]);
-
-        if (removeError) {
-          console.warn('No se pudo borrar el escudo anterior:', removeError);
-        }
-      }
-
       setLogoUrl(nextLogoUrl);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Error uploading logo:', err);
-      if (err?.message?.includes('Bucket not found') || err?.statusCode === 404) {
-        alert('El bucket "club-logos" no existe todavía.\nEjecuta el archivo club_logos_storage_migration.sql en el editor SQL de Supabase.');
+      const message = err instanceof Error ? err.message
+        : typeof err === 'object' && err !== null && 'message' in err ? String(err.message) : String(err);
+      if (message.includes('Bucket not found')) {
+        setLogoError('El bucket "club-logos" no existe. Contacta con el administrador para configurarlo.');
       } else {
-        alert('Error al subir el escudo: ' + (err?.message || err));
+        setLogoError('Error al subir el escudo: ' + message);
       }
     } finally {
-      setCompressing(false);
+      logoUploadPending.current = false;
+      setLogoPhase('idle');
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
   const handleSave = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || logoUploadPending.current) return;
     setSaving(true);
     try {
       const payload = {
@@ -278,22 +270,23 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
         }
       }
 
-      // Propaga el cambio de nombre a los jugadores de TODOS los clientes que
-      // siguen este club (es un catálogo compartido). Se usa club_id (vínculo
-      // fiable) y, como red de seguridad para datos antiguos sin club_id, el
-      // texto exacto anterior.
-      if (name.trim() !== originalName.current) {
+      // El catalogo es global; las fichas privadas solo se actualizan en el cliente activo.
+      if (ownerClubId && name.trim() !== originalName.current) {
         if (resolvedClubId) {
-          await supabase
+          const { error } = await supabase
             .from('players')
             .update({ club_name: name.trim() })
+            .eq('owner_club_id', ownerClubId)
             .eq('club_id', resolvedClubId);
+          if (error) throw error;
         }
-        await supabase
+        const { error } = await supabase
           .from('players')
           .update({ club_name: name.trim() })
+          .eq('owner_club_id', ownerClubId)
           .eq('club_name', originalName.current)
           .is('club_id', null);
+        if (error) throw error;
         originalName.current = name.trim();
       }
 
@@ -308,16 +301,13 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
   };
 
   const handleDelete = async () => {
+    if (!canDelete) return;
     if (!clubId) { onBack(); return; }
     setDeleting(true);
     try {
-      // Desligar jugadores para no romper FK
-      await supabase.from('players').update({ club_id: null }).eq('club_id', clubId);
-      await supabase.from('profiles').update({ club_id: null }).eq('club_id', clubId);
-      await supabase.from('categories').delete().eq('club_id', clubId);
-      await supabase.from('rating_weights').delete().eq('club_id', clubId);
-      const { error } = await supabase.from('clubs').delete().eq('id', clubId);
+      const { data, error } = await supabase.from('clubs').delete().eq('id', clubId).select('id');
       if (error) throw error;
+      if (!data?.length) throw new Error('No tienes permiso para eliminar este club del catálogo.');
       onBack();
     } catch (err: any) {
       alert('Error al eliminar el club: ' + (err?.message || err));
@@ -363,7 +353,7 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
               <Loader2 className="w-7 h-7 text-emerald-500 animate-spin" />
             ) : logoUrl ? (
               <>
-                <img src={logoUrl} alt="Escudo" className="w-20 h-20 object-contain" />
+                <StorageImage key={compressing ? 'uploading' : logoUrl} src={logoUrl} alt="Escudo" className="w-20 h-20 object-contain" />
                 <button
                   onClick={() => setLogoUrl(null)}
                   className="absolute inset-0 bg-black/60 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
@@ -380,16 +370,17 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
           <div className="space-y-2">
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={compressing}
+              disabled={compressing || saving}
               className="flex items-center gap-2 px-5 py-2.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-slate-300 hover:border-emerald-500/40 hover:text-white transition-all font-bold disabled:opacity-50"
             >
               <Upload size={13} />
-              {compressing ? 'Comprimiendo...' : 'Subir Escudo'}
+              {logoPhase === 'compressing' ? 'Comprimiendo...' : logoPhase === 'uploading' ? 'Subiendo...' : 'Subir Escudo'}
             </button>
             <p className="text-[10px] text-slate-600 leading-snug">
               PNG recomendado (transparencia) · máx. 80 KB · 300 px<br />
               Se sube al bucket <span className="font-mono text-slate-500">club-logos</span>
             </p>
+            {logoError && <p role="alert" className="max-w-sm text-xs text-red-400">{logoError}</p>}
           </div>
           <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleLogoUpload} />
         </div>
@@ -524,7 +515,7 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
       {/* Save */}
       <button
         onClick={handleSave}
-        disabled={saving || !name.trim()}
+        disabled={saving || compressing || !name.trim()}
         className={`w-full py-4 rounded-2xl text-[11px] font-black uppercase tracking-widest transition-all shadow-lg flex items-center justify-center gap-2 ${
           saved
             ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
@@ -540,7 +531,7 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
       </button>
 
       {/* Delete zone */}
-      <div className="border-t border-slate-800 pt-6 space-y-3">
+      {canDelete && <div className="border-t border-slate-800 pt-6 space-y-3">
         <p className="text-[9px] font-black text-slate-600 uppercase tracking-widest">Zona de peligro</p>
         {deleteStep === 0 ? (
           <button
@@ -558,7 +549,7 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
               <div>
                 <p className="text-sm font-black text-red-300">¿Eliminar "{name}"?</p>
                 <p className="text-[11px] text-red-400/70 mt-1">
-                  Se borrará el registro del club de la base de datos. Los jugadores conservarán su nombre de club pero perderán el vínculo.
+                  Se eliminará del catálogo compartido. Si tiene jugadores vinculados, la base de datos rechazará el borrado sin modificar sus fichas.
                 </p>
               </div>
             </div>
@@ -581,7 +572,7 @@ export function ClubDetail({ clubName, onBack, onViewPlayers, ownerClubId }: Pro
             </div>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

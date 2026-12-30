@@ -1,12 +1,15 @@
 import type React from 'react';
 import { useState, useRef, useEffect } from 'react';
-import { Building2, Upload, Loader2, CheckCircle, AlertCircle, Copy, Eye, EyeOff, Users as UsersIcon, Pencil, Ban, RotateCcw, Check } from 'lucide-react';
+import { Building2, Upload, Loader2, CheckCircle, AlertCircle, Copy, Eye, EyeOff, Users as UsersIcon, Pencil, Ban, RotateCcw, Check, FileSpreadsheet } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { supabase } from '../lib/supabase';
+import { StorageImage } from './StorageImage';
+import { storageReference } from '../lib/storageRefs';
 import { cn } from '../lib/utils';
-import type { Client, PlanType } from '../types';
+import type { Client, PlanType, Player } from '../types';
 import { PLAN_INFO } from '../types';
 import { BackupPanel } from './BackupPanel';
+import { PlayerImportModal } from './PlayerImportModal';
 
 const STATUS_LABEL: Record<string, { label: string; color: string }> = {
   active:  { label: 'Activa',   color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
@@ -14,7 +17,10 @@ const STATUS_LABEL: Record<string, { label: string; color: string }> = {
   expired: { label: 'Caducada', color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
 };
 
-function ClubOverviewList({ onSelectClub }: { onSelectClub: (clubId: string) => void }) {
+function ClubOverviewList({ onSelectClub, onImportPlayers }: {
+  onSelectClub: (clubId: string) => void;
+  onImportPlayers: (club: Client) => void;
+}) {
   const [clubs, setClubs] = useState<Client[]>([]);
   const [userCounts, setUserCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -59,7 +65,7 @@ function ClubOverviewList({ onSelectClub }: { onSelectClub: (clubId: string) => 
         return (
           <div key={c.id} className="flex flex-col gap-3 p-4 bg-slate-950/50 border border-slate-800/80 rounded-2xl sm:flex-row sm:items-center sm:gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <img src={c.logo_url || '/icon-master.png'} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0" onError={(e) => { e.currentTarget.src = '/icon-master.png'; }} />
+              <StorageImage src={c.logo_url || '/icon-master.png'} alt="" className="w-10 h-10 rounded-lg object-cover shrink-0" onError={(e) => { e.currentTarget.src = '/icon-master.png'; }} />
               <div className="flex-1 min-w-0">
                 <p className="font-bold text-slate-200 text-sm truncate">{c.name}</p>
                 <p className="text-[11px] text-slate-500 flex items-center gap-x-3 gap-y-1 flex-wrap">
@@ -89,6 +95,14 @@ function ClubOverviewList({ onSelectClub }: { onSelectClub: (clubId: string) => 
               </button>
               <button
                 type="button"
+                onClick={() => onImportPlayers(c)}
+                className="flex items-center gap-1.5 py-2 px-3 bg-emerald-500/10 text-emerald-400 text-[11px] font-black uppercase tracking-widest rounded-lg hover:bg-emerald-500/20 transition-colors shrink-0"
+                title="Importar la plantilla del club desde un Excel"
+              >
+                <FileSpreadsheet size={12} /> Importar
+              </button>
+              <button
+                type="button"
                 onClick={() => toggleAccess(c)}
                 disabled={updatingId === c.id}
                 className={cn(
@@ -113,7 +127,7 @@ function ClubOverviewList({ onSelectClub }: { onSelectClub: (clubId: string) => 
 const generateTempPassword = () =>
   Math.random().toString(36).slice(-6) + Math.random().toString(36).slice(-4).toUpperCase() + '!1';
 
-const uploadBrandImage = async (file: File, bucket: string, path: string): Promise<string> => {
+const uploadBrandImage = async (file: File, bucket: 'club-logos' | 'imagenes-ayuda', path: string): Promise<string> => {
   let compressed: File = file;
   try {
     compressed = await imageCompression(file, {
@@ -127,20 +141,21 @@ const uploadBrandImage = async (file: File, bucket: string, path: string): Promi
     // si la compresión falla, sube el original
   }
   const { error } = await supabase.storage.from(bucket).upload(path, compressed, {
-    upsert: true,
+    upsert: false,
     contentType: 'image/jpeg',
-    cacheControl: '3600',
+    cacheControl: '0',
   });
   if (error) throw error;
-  const { data } = supabase.storage.from(bucket).getPublicUrl(path);
-  return data.publicUrl;
+  return storageReference(bucket, path);
 };
 
 interface PlatformAdminProps {
   onViewClub?: (clubId: string) => void;
+  onPlayersImported?: (clientId: string, players: Player[]) => void;
 }
 
-export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
+export function PlatformAdmin({ onViewClub, onPlayersImported }: PlatformAdminProps) {
+  const [importClient, setImportClient] = useState<Client | null>(null);
   const [clubName, setClubName] = useState('');
   const [season, setSeason] = useState('2026/2027');
   const [monthlyFee, setMonthlyFee] = useState('49');
@@ -181,7 +196,7 @@ export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
     setAdminPassword(generateTempPassword());
   };
 
-  const canSubmit = clubName.trim() && adminName.trim() && adminEmail.trim() && adminPassword.length >= 6;
+  const canSubmit = clubName.trim() && adminName.trim() && adminEmail.trim() && adminPassword.length >= 8;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,19 +205,9 @@ export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
     setResult(null);
 
     try {
-      // 1) Subir escudo y foto de fondo (si se han seleccionado)
       let logoUrl: string | null = null;
       let backgroundUrl: string | null = null;
       const slug = clubName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
-
-      if (logoFile) {
-        setStep('Subiendo escudo...');
-        logoUrl = await uploadBrandImage(logoFile, 'club-logos', `${slug}-${Date.now()}.jpg`);
-      }
-      if (bgFile) {
-        setStep('Subiendo foto de fondo...');
-        backgroundUrl = await uploadBrandImage(bgFile, 'imagenes-ayuda', `${slug}-bg-${Date.now()}.jpg`);
-      }
 
       // 2) Crear el cliente (tabla "clients", totalmente separada del catálogo de clubes reales)
       setStep('Creando el club...');
@@ -234,39 +239,31 @@ export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
       if (clubErr) throw clubErr;
       if (!club) throw new Error('No se pudo crear el club.');
 
-      // 3) Crear el usuario administrador (endpoint público de signup, sin service key)
-      setStep('Creando la cuenta del administrador...');
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/auth/v1/signup`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-        },
-        body: JSON.stringify({
-          email: adminEmail.trim(),
-          password: adminPassword,
-          data: { full_name: adminName.trim() },
-        }),
-      });
-      const authJson = await res.json();
-      if (!res.ok) {
-        const msg = authJson?.msg || authJson?.message || authJson?.error_description || `Error ${res.status}`;
-        throw new Error(msg);
+      if (logoFile) {
+        setStep('Subiendo escudo...');
+        logoUrl = await uploadBrandImage(logoFile, 'club-logos', `${slug}-${Date.now()}.jpg`);
       }
-      const authUserId = authJson?.user?.id || authJson?.id;
-      if (!authUserId) throw new Error('No se pudo crear el usuario administrador.');
+      if (bgFile) {
+        setStep('Subiendo foto de fondo...');
+        backgroundUrl = await uploadBrandImage(bgFile, 'imagenes-ayuda', `${slug}-bg-${Date.now()}.jpg`);
+      }
+      if (logoUrl || backgroundUrl) {
+        const { error } = await supabase.from('clients').update({
+          logo_url: logoUrl, background_image_url: backgroundUrl,
+        }).eq('id', club.id);
+        if (error) throw new Error('Cliente creado, pero no se pudieron vincular sus imágenes: ' + error.message);
+      }
 
-      // 4) Vincular el perfil del administrador a su nuevo club
-      setStep('Vinculando el administrador al club...');
-      const { error: profileErr } = await supabase.from('profiles').upsert([{
-        user_id: authUserId,
-        email: adminEmail.trim(),
-        full_name: adminName.trim(),
-        role: 'ADMIN',
-        club_id: club.id,
-        active: true,
-      }], { onConflict: 'user_id' });
-      if (profileErr) throw new Error('Club creado, pero el perfil del admin falló: ' + profileErr.message);
+      setStep('Creando la cuenta del administrador...');
+      const { data: created, error: createError } = await supabase.functions.invoke('admin-create-user', {
+        body: {
+          clubId: club.id, email: adminEmail.trim(), password: adminPassword,
+          fullName: adminName.trim(), role: 'ADMIN', categoryIds: [], canPrint: true,
+        },
+      });
+      if (createError || !created?.ok) {
+        throw new Error('Cliente creado, pero no se pudo crear su administrador: ' + (created?.error || createError?.message || 'Error desconocido.'));
+      }
 
       setResult({
         ok: true,
@@ -305,8 +302,15 @@ export function PlatformAdmin({ onViewClub }: PlatformAdminProps) {
             <p className="text-xs text-slate-500">Haz clic en un club para verlo y editar su marca, suscripción y usuarios en Configuración.</p>
           </div>
         </div>
-        <ClubOverviewList key={listKey} onSelectClub={(id) => onViewClub?.(id)} />
+        <ClubOverviewList key={listKey} onSelectClub={(id) => onViewClub?.(id)} onImportPlayers={setImportClient} />
       </div>
+      {importClient && (
+        <PlayerImportModal
+          client={importClient}
+          onClose={() => setImportClient(null)}
+          onImported={onPlayersImported}
+        />
+      )}
 
       <BackupPanel />
 

@@ -50,6 +50,7 @@ export async function fetchClubsWithVisibility(clientId?: string | null): Promis
       .from('clubs')
       .select('id, name, location, logo_url, ref_code')
       .order('name', { ascending: true });
+    if (basic.error) throw basic.error;
     clubsData = basic.data;
   } else {
     clubsData = extended.data;

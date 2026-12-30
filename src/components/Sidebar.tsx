@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { cn, getRoleLabel } from '../lib/utils';
 import type { Profile, Client } from '../types';
 import { ChangePasswordModal } from './ChangePasswordModal';
+import { StorageImage } from './StorageImage';
 
 interface NavItemProps {
   icon: React.ElementType;
@@ -51,7 +52,7 @@ interface SidebarProps {
 
 function BrandMark({ size = 44, logoUrl }: { size?: number; logoUrl?: string | null }) {
   return (
-    <img
+    <StorageImage
       src={logoUrl || '/icon-master.png'}
       alt="Escudo del club"
       className="rounded-2xl shrink-0 object-cover shadow-lg shadow-slate-950/40"

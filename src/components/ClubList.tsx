@@ -16,6 +16,7 @@ import {
   Rows3,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { StorageImage } from './StorageImage';
 import { findOrCreateClub, normalizeClubName } from '../lib/clubs';
 import { fetchClubsWithVisibility, setClubVisibilityForClient } from '../lib/clubVisibility';
 import { calculateCategory } from '../lib/utils';
@@ -509,7 +510,7 @@ export function ClubList({
             >
               <div className="w-10 h-10 shrink-0 flex items-center justify-center">
                 {club.logo_url ? (
-                  <img src={club.logo_url} alt={club.name} className="w-10 h-10 object-contain drop-shadow-md" />
+                  <StorageImage src={club.logo_url} alt={club.name} className="w-10 h-10 object-contain drop-shadow-md" />
                 ) : (
                   <Shield size={22} className="text-emerald-500/60" />
                 )}
@@ -593,7 +594,7 @@ export function ClubList({
               <div className="flex items-start gap-4 px-6 pt-6 pb-4">
                 <div className="w-16 h-16 shrink-0 flex items-center justify-center">
                   {club.logo_url ? (
-                    <img src={club.logo_url} alt={club.name} className="w-16 h-16 object-contain drop-shadow-md" />
+                    <StorageImage src={club.logo_url} alt={club.name} className="w-16 h-16 object-contain drop-shadow-md" />
                   ) : (
                     <Shield size={38} className="text-emerald-500/60" />
                   )}

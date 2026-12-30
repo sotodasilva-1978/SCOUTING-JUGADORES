@@ -1,139 +1,67 @@
 import type React from 'react';
-import { X, Calendar, Trophy, MapPin, Tag, ChevronDown, Plus } from 'lucide-react';
+import { X, Calendar, Trophy, MapPin, Tag } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { useState, useRef, useEffect } from 'react';
+import { useState } from 'react';
+import type { Match } from '../types';
+import { ClubCombo } from './ClubCombo';
+import { formatClubName, resolveCatalogClubName } from '../lib/clubNames';
+
+export type MatchFormData = Pick<Match, 'date' | 'home_team' | 'away_team' | 'competition' | 'venue' | 'score'>;
 
 interface NewMatchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (data: any) => void;
+  onSave: (data: MatchFormData) => Promise<void>;
   clubs?: string[];
+  match?: Match;
 }
 
-interface TeamComboProps {
-  value: string;
-  onChange: (val: string) => void;
-  clubs: string[];
-  placeholder?: string;
-}
-
-function TeamCombo({ value, onChange, clubs, placeholder }: TeamComboProps) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState(value);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => { setQuery(value); }, [value]);
-
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-        if (!value) setQuery('');
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [value]);
-
-  const filtered = query.trim()
-    ? clubs.filter(c => c.toLowerCase().includes(query.toLowerCase()))
-    : clubs;
-
-  const exactMatch = clubs.some(c => c.toLowerCase() === query.trim().toLowerCase());
-
-  const select = (name: string) => {
-    onChange(name);
-    setQuery(name);
-    setOpen(false);
-  };
-
-  const handleInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setQuery(e.target.value);
-    onChange(e.target.value);
-    setOpen(true);
-  };
-
-  return (
-    <div ref={containerRef} className="relative">
-      <div className="relative">
-        <input
-          type="text"
-          value={query}
-          onChange={handleInput}
-          onFocus={() => setOpen(true)}
-          required
-          placeholder={placeholder}
-          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 pr-8 text-sm text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500 transition-colors"
-        />
-        <ChevronDown
-          size={14}
-          className={`absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none transition-transform ${open ? 'rotate-180' : ''}`}
-        />
-      </div>
-
-      <AnimatePresence>
-        {open && (filtered.length > 0 || (query.trim() && !exactMatch)) && (
-          <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.12 }}
-            className="absolute z-50 top-full mt-1 left-0 right-0 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden max-h-48 flex flex-col"
-          >
-            <div className="overflow-y-auto flex-1">
-              {filtered.map(club => (
-                <button
-                  key={club}
-                  type="button"
-                  onClick={() => select(club)}
-                  className="w-full text-left px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 transition-colors"
-                >
-                  {club}
-                </button>
-              ))}
-            </div>
-
-            {query.trim() && !exactMatch && (
-              <button
-                type="button"
-                onClick={() => select(query.trim())}
-                className="flex items-center gap-2 w-full px-3 py-2 text-sm text-emerald-400 hover:bg-slate-700 border-t border-slate-700 transition-colors shrink-0"
-              >
-                <Plus size={13} />
-                <span>Añadir <strong>"{query.trim()}"</strong> como nuevo equipo</span>
-              </button>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchModalProps) {
+export function NewMatchModal({ isOpen, onClose, onSave, clubs = [], match }: NewMatchModalProps) {
   const today = new Date().toISOString().split('T')[0];
 
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
   const [formData, setFormData] = useState({
-    date: today,
-    home_team: '',
-    away_team: '',
+    date: match?.date.slice(0, 10) || today,
+    home_team: match?.home_team || '',
+    away_team: match?.away_team || '',
     category: '',
-    competition: '',
-    venue: '',
-    score: '',
+    competition: match?.competition || '',
+    venue: match?.venue || '',
+    score: match?.score || '',
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.home_team.trim() || !formData.away_team.trim() || !formData.competition.trim()) return;
-    onSave({ ...formData, date: new Date(formData.date).toISOString() });
-    setFormData({ date: today, home_team: '', away_team: '', category: '', competition: '', venue: '', score: '' });
-    onClose();
+    if (isSaving) return;
+    if (!formData.home_team.trim() || !formData.away_team.trim() || !formData.competition.trim()) {
+      setError('Completa los equipos y la competición.');
+      return;
+    }
+    setIsSaving(true);
+    setError('');
+    try {
+      await onSave({
+        date: match && formData.date === match.date.slice(0, 10) ? match.date : new Date(formData.date).toISOString(),
+        home_team: resolveCatalogClubName(formData.home_team, clubs) || formatClubName(formData.home_team),
+        away_team: resolveCatalogClubName(formData.away_team, clubs) || formatClubName(formData.away_team),
+        competition: formData.competition.trim(),
+        venue: formData.venue.trim(),
+        score: formData.score.trim(),
+      });
+      onClose();
+    } catch (error) {
+      console.error('Error guardando partido:', error);
+      setError(error instanceof Error ? error.message : 'No se pudo guardar el partido. Inténtalo de nuevo.');
+    } finally {
+      setIsSaving(false);
+    }
   };
+  const close = () => { if (!isSaving) onClose(); };
 
   return (
     <AnimatePresence>
@@ -144,14 +72,17 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-            onClick={onClose}
+            onClick={close}
           />
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="relative bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-md shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="match-form-title"
+            className="relative bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-md max-h-[90dvh] overflow-y-auto shadow-2xl"
           >
             {/* Header */}
             <div className="flex items-center justify-between mb-6">
@@ -160,12 +91,14 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
                   <Trophy size={20} className="text-emerald-400" />
                 </div>
                 <div>
-                  <h2 className="text-xl font-black text-slate-100">Nuevo Partido</h2>
-                  <p className="text-xs text-slate-500 font-medium">Registra un encuentro observado</p>
+                  <h2 id="match-form-title" className="text-xl font-black text-slate-100">{match ? 'Editar Partido' : 'Nuevo Partido'}</h2>
+                  <p className="text-xs text-slate-500 font-medium">{match ? 'Actualiza los datos del encuentro' : 'Registra un encuentro observado'}</p>
                 </div>
               </div>
               <button
-                onClick={onClose}
+                onClick={close}
+                disabled={isSaving}
+                aria-label="Cerrar formulario"
                 className="text-slate-500 hover:text-slate-300 bg-slate-800 hover:bg-slate-700 p-2 rounded-xl transition-colors"
               >
                 <X size={18} />
@@ -173,6 +106,7 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              <fieldset disabled={isSaving} className="space-y-4 disabled:opacity-60">
               {/* Fecha */}
               <div>
                 <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-1.5">
@@ -197,7 +131,8 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
                   <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-1.5">
                     Equipo Local
                   </label>
-                  <TeamCombo
+                  <ClubCombo
+                    label="Equipo local"
                     value={formData.home_team}
                     onChange={val => setFormData(prev => ({ ...prev, home_team: val }))}
                     clubs={clubs}
@@ -208,7 +143,8 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
                   <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-1.5">
                     Equipo Visitante
                   </label>
-                  <TeamCombo
+                  <ClubCombo
+                    label="Equipo visitante"
                     value={formData.away_team}
                     onChange={val => setFormData(prev => ({ ...prev, away_team: val }))}
                     clubs={clubs}
@@ -218,7 +154,7 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
               </div>
 
               {/* Categoria */}
-              <div>
+              {!match && <div>
                 <label className="block text-xs font-black text-slate-400 uppercase tracking-widest mb-1.5">
                   Categoria
                 </label>
@@ -244,7 +180,7 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
                     <option value="Otro">Otro</option>
                   </select>
                 </div>
-              </div>
+              </div>}
 
               {/* Resultado */}
               <div>
@@ -296,10 +232,11 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
               </div>
 
               {/* Botones */}
+              {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
               <div className="flex gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={close}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 py-3 rounded-xl font-bold text-sm transition-colors"
                 >
                   Cancelar
@@ -308,9 +245,10 @@ export function NewMatchModal({ isOpen, onClose, onSave, clubs = [] }: NewMatchM
                   type="submit"
                   className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-xl font-black text-sm transition-all active:scale-95 shadow-lg shadow-emerald-900/30"
                 >
-                  Guardar Partido
+                  {isSaving ? 'Guardando…' : match ? 'Guardar Cambios' : 'Guardar Partido'}
                 </button>
               </div>
+              </fieldset>
             </form>
           </motion.div>
         </div>

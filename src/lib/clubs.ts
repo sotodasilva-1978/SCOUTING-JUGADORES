@@ -1,19 +1,12 @@
 import { supabase } from './supabase';
+import { formatClubName, normalizeClubName } from './clubNames';
+export { normalizeClubName } from './clubNames';
 
 // Los clubes son un catálogo GLOBAL de equipos reales (Real Madrid, Coruxo CF...)
 // compartido por TODOS los clientes de la plataforma. Un mismo club real NUNCA
 // debe duplicarse en la tabla `clubs` solo porque lo haya dado de alta un
 // cliente distinto: hay que buscarlo primero (ignorando acentos, mayúsculas y
 // puntuación) y solo crearlo si de verdad no existe todavía.
-export const normalizeClubName = (value: string): string =>
-  (value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '') // quita acentos: á/é/í/ó/ú/ü/ñ...
-    .toUpperCase()
-    .replace(/[^A-Z0-9\s]/g, '') // quita puntuación: puntos, comas, guiones...
-    .replace(/\s+/g, ' ')
-    .trim();
-
 export type ClubRow = {
   id: string;
   name: string;
@@ -33,18 +26,19 @@ export async function findOrCreateClub(
   rawName: string,
   extra: Record<string, unknown> = {},
 ): Promise<ClubRow | null> {
-  const name = rawName.trim();
+  const name = formatClubName(rawName);
   if (!name) return null;
   const normalized = normalizeClubName(name);
 
-  const { data: allClubs } = await supabase.from('clubs').select('id, name');
+  const { data: allClubs, error: lookupError } = await supabase.from('clubs').select('id, name');
+  if (lookupError) throw lookupError;
   const existing = (allClubs || []).find(club => normalizeClubName(club.name) === normalized);
   if (existing) return existing as ClubRow;
 
   const { data: created, error } = await supabase
     .from('clubs')
     .insert([{ name, current_season: '2026/2027', ...extra }])
-    .select()
+    .select('id, name')
     .single();
 
   if (!error) return created as ClubRow;
